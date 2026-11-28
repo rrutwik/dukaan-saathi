@@ -1,0 +1,25 @@
+services:
+  api:
+    build: ./backend
+    # .env is optional: without it the app starts and shows "key not set".
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ADDR: ":8080"
+      DB_PATH: /data/shop.db
+    volumes:
+      - shopdata:/data
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  shopdata:

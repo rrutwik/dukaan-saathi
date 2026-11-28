@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+/* High-contrast palette. 1rem = 18px so every text size starts at the
+   18px minimum; min-h-14 (3.5rem = 63px) clears the 56px button minimum. */
+@theme {
+  --color-ink: #0f172a;
+  --color-muted: #475569;
+  --color-paper: #ffffff;
+  --color-canvas: #f1f5f4;
+  --color-line: #cbd5e1;
+  --color-brand: #0b3d2e;
+  --color-brand-ink: #ffffff;
+  --color-confirm: #92400e;
+  --color-confirm-bg: #fffbeb;
+  --color-clarify: #1e3a8a;
+  --color-clarify-bg: #eff6ff;
+  --color-danger: #991b1b;
+  --color-danger-bg: #fef2f2;
+  --color-ok: #166534;
+  --color-low: #b91c1c;
+}
+
+html {
+  font-size: 112.5%;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    "Noto Sans",
+    "Noto Sans Devanagari",
+    sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-brand);
+  outline-offset: 2px;
+}

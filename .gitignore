@@ -1,0 +1,12 @@
+.env
+.DS_Store
+
+# backend
+backend/*.db
+backend/*.db-shm
+backend/*.db-wal
+backend/server
+
+# frontend
+frontend/node_modules/
+frontend/dist/
