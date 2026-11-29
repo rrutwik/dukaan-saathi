@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Step 1 of the build order has been written (2026-11-29) and is waiting for the owner to verify it with Docker and a Groq key. Steps 2 and 3 are not started. The full plan is in `/Users/rutwik/.claude/plans/distributed-dancing-chipmunk.md`.
+Steps 1 and 1b (batches, expiry, multi-step commands, explained suggestions, Today tab, Owner/Helper roles) are built and were tested by the owner. Step 2 (mic and spoken replies) was written on 2026-11-29 and is waiting for the owner to test it with a Sarvam key. Step 3 is not started. The full plan is in `/Users/rutwik/.claude/plans/distributed-dancing-chipmunk.md`.
 
 ## Decisions
 
@@ -16,7 +16,7 @@ Step 1 of the build order has been written (2026-11-29) and is waiting for the o
 - **LLM:** Groq free tier, called through the OpenAI-compatible API, so another provider (e.g. OpenRouter) is an environment-variable change only.
 - **Speech:** Sarvam for speech-to-text and text-to-speech. Use Bulbul v4, not v3, which is reported to reach end of life in November 2026. Fallbacks: Groq Whisper for speech-to-text, the browser's built-in voice for spoken replies.
 - **Quota protection:** the live link is public, so the backend caps provider calls per shop and per day. Free credits (Sarvam is about ₹100) must not run out during evaluation.
-- **Owner/Helper:** a simple mode toggle with no login. A helper can ask questions and record sales and goods received. Only the owner can edit prices, inventory and nicknames. Today shows who made each change.
+- **Owner/Helper:** a simple mode toggle with no login. A helper is the owner's worker and makes no business decisions: they can ask questions, record sales at the MRP (or the current rate for loose goods), and remove expired or damaged stock. Only the owner records deliveries (they carry cost, MRP and supplier), sells at a different price, and edits inventory, prices and nicknames. A helper also doesn't see the business side (`model.Role.SeesBusiness`): no profit, losses or delivery costs on Today, and only "remove expired" and "sell first" in the bell list and in spoken answers. "What to order" gives a helper the low-stock list instead. The rules are `model.Role.MayRecord`, `MaySetPrice` and `SeesBusiness`, with no permission module. One chat is shared by both roles: each message is tagged Owner or Helper, and the header turns blue in Helper mode. Today shows who made each change.
 - **Demo shops:** on a visitor's first request the backend creates a shop seeded with demo products, and sends its random ID in an HttpOnly cookie. Every table has `shop_id` and every query filters by it. Shops unused for 7 days are deleted. Data lives only in SQLite on the server, never in browser storage. In Round 3, a login replaces the cookie and the data model stays the same.
 - **Languages for Round 2:** Hindi, English and Hinglish only. Other languages can appear as "coming soon" in Settings.
 
@@ -53,7 +53,7 @@ The LLM never writes stock directly. It returns a structured intent (action, pro
 
 ## Screens and UI
 
-- **Home:** mic, last 5 replies, low-stock badge, Owner/Helper switch.
+- **Home:** mic, last 5 replies, Owner/Helper switch, and a bell in the header whose badge counts what needs attention (low, expiring, to order, not selling; red when urgent). The bell opens the full list with reasons. Home itself stays a clean chat: a confirm card shows its Yes/No result in the same card, and each fact appears once.
 - **Inventory:** search, edit.
 - **Today:** sales, stock received.
 - **Settings:** languages, nicknames.
@@ -100,27 +100,47 @@ There are no tests. Don't add any unless the owner asks.
 **Command flow** (`POST /api/command`):
 
 1. `internal/shop` middleware loads or creates the demo shop from the `shop` cookie. Every route except `/api/health` runs inside it. Get the id with `shop.FromContext`.
-2. `internal/intent` sends only the system prompt (`prompt.go`) and the user's text to the LLM, with a strict JSON schema. It returns an `Intent`: action, items, spoken language, `heard_roman` and confidence.
+2. `internal/intent` sends only the system prompt (`prompt.go`) and the user's text, prefixed with "Today is YYYY-MM-DD", to the LLM, with a strict JSON schema. It returns an `Intent`: up to 10 steps in spoken order (action, product, quantity or "all", unit, cost/MRP/sale price, expiry, date), spoken language, `heard_roman` and confidence. Go validates dates once there.
    - The product list is never in the prompt, because Groq's free tier is about 8K tokens a minute.
    - Token usage is logged per call as "llm usage".
    - With no key it uses `NoKeyParser`, which leads to a `key_missing` reply.
 3. `internal/command`:
    - matches `product_text` with `internal/match` (aliases, Roman-Hindi spelling loosening, edit distance; one match, ambiguous, or not found);
    - converts quantities to base units;
-   - answers questions from the store;
-   - for sales and deliveries, writes a `pending` row and returns a `confirm` reply.
-4. `POST /api/pending/{id}/confirm` applies the pending change and writes `movements` rows in one transaction. The client only ever sends a pending id, never stock numbers.
+   - answers question steps from the store plus `internal/insight`;
+   - collects change steps (sale, received, discard) into `ledger.Step`s, previews them with `ledger.Apply`, writes one `pending` row holding the steps, and returns one `confirm` reply (answers first, then the changes);
+   - anything said but not used goes in `Reply.Notes`, so nothing is dropped silently.
+4. `POST /api/pending/{id}/confirm` replays the steps with `ledger.Apply` on freshly loaded stock and saves batches and `movements` in one transaction. If stock changed in between and a step no longer fits, nothing is applied. A confirmed row is kept for 24 hours (`confirmed_at`), so a retried Yes after a lost reply answers "already saved" and is never applied twice. The client only ever sends a pending id, never stock numbers.
+
+**Voice** (`POST /api/voice`, `POST /api/speak`):
+- `internal/speech` has the providers behind two interfaces, `Transcriber` and `Speaker`. Sarvam does STT (`saaras:v4`, mode `codemix`, with product names as `keyterms`) and TTS (`bulbul:v4-flash`, mp3). `speech.Chain` falls back from Sarvam STT to Groq Whisper when Sarvam is missing or busy. Provider errors map to `ErrKeyNotSet`, `ErrBadKey`, `ErrBusy` (with retry-after) and `ErrNothingHeard`, and each has a reply template.
+- `intent.VoiceParser` is the one "voice → intent" interface. Today it is `intent.Pipeline` (STT, then the text parser). An audio-in model can replace it without touching `command`.
+- `command.Service.RunVoice` takes the STT and LLM quota, transcribes, and then answers exactly like a typed command. `/api/voice` takes a multipart `audio` field of at most 2 MB and returns `{transcript, reply}`.
+- `/api/speak` takes `{text, lang}` (at most 600 runes) and returns mp3. It returns 204 when there is no Sarvam key or the TTS quota is used up, and the browser then speaks with its own voice.
+- `internal/quota` caps provider calls per shop per day (LLM 100, STT 60, TTS 40) and in total per day (`DAILY_LLM_CALLS`, `DAILY_STT_CALLS`, `DAILY_TTS_CALLS`). Counts are in the `usage` table and kept for 2 days.
+- `/api/session` reports `voice_ready` and `tts_ready`. With no speech key the mic is hidden and a notice says why.
+
+**Batches and the ledger.** Stock is the sum of a product's `batches` (qty, MRP, cost, expiry); there is no stock column. `internal/ledger` is pure:
+- a delivery merges into the batch with the same MRP, cost and expiry;
+- a sale takes from batches first-expiry-first, never from expired ones, and is refused above a pack's printed MRP;
+- a discard takes expired batches first.
+Loose goods (kg, L) have one shop rate instead of a printed MRP. Dates use a fixed IST zone (`model.ShopZone`), because the Alpine image has no tzdata.
+
+**Insights.** `internal/insight` computes sales speed (last 14 days), reorder, expiry risk (remove, discount, return, sell first), dead stock and the day summary from real data. All thresholds are named constants there. `command.Service.Insights` renders them in English for `GET /api/insights`.
 
 **Replies.** Every user-facing sentence is a template in `internal/command/templates.go`, with three forms: English, Hindi in Roman script (`display`) and Hindi in Devanagari (`speech`). The LLM never writes reply text. A `Reply` carries `retry` and `retry_after_sec` when the provider is busy, and the frontend shows a retry button.
 
 **Units.** Stock is stored as whole base units: grams for kg/g, ml for l/ml, a count otherwise. The API sends display units (kg, L, packets). Conversions are `model.Unit.BaseFactor` and `toDisplay`/`toBase` in `internal/api/products.go`.
 
-**Seed data.** `internal/store/seed.go`. The demo lines depend on it: Sugar is 25 kg, Parle-G is 48 packets, and 5 items start low.
+**Seed data.** `internal/store/seed.go`, with dates relative to the shop's creation day and 28 days of generated past sales. The demo lines depend on it: Sugar is 25 kg, Parle-G is 48 packets, and 5 items start low. Maggi has only old-MRP (₹14) stock, Lays has an expired batch, Bread needs a discount, Butter can be returned, and Harpic and Candles are dead stock.
 
-**Role.** The frontend sends `X-Role: owner|helper`, and a missing header means helper. Only the owner may `PATCH /api/products/{id}`. This is a mode switch, not security.
+**Role.** The frontend sends `X-Role: owner|helper`, and a missing header means helper. Only the owner may `PATCH /api/products/{id}` and `PATCH /api/batches/{id}`. `command` refuses a helper's delivery or priced sale before any pending row exists. This is a mode switch, not security.
 
 **Frontend.** In `frontend/src`:
 - `api/` has the typed client, the TanStack Query hooks, and `types.ts`, which mirrors the Go JSON.
-- `pages/` has Home (text box, last 5 reply cards, Yes/No, retry) and Inventory (search, owner edit).
-- UI labels are in `strings.ts`. `1rem` is 18px (`index.css`), so `min-h-14` buttons are 63px.
+- `components/MicButton.tsx` is hold-to-talk (pointer or Space/Enter held), from 0.6 s up to 15 s. It stops any reply being spoken before recording. `voice/recorder.ts` wraps MediaRecorder and checks support (https, getUserMedia). `voice/player.ts` plays the server's mp3, falls back to `speechSynthesis`, and unlocks iOS audio with a silent WAV on the first press. Spoken commands get spoken replies, and every reply card has a speaker button.
+- `components/Attention.tsx` is the header bell and its full-screen list (a modal `<dialog>`).
+- `pages/` has Home (text box, last 5 reply cards, Yes/No resolved in place, retry), Inventory (search, batches with expiry badges, owner edits of product defaults and batches) and Today (money in, profit, losses, movements with who made them).
+- UI labels are in `strings.ts` and are written in plain English. The roles are "Owner" and "Helper". Hinglish appears only in replies to Hinglish commands and in the example commands. The owner asked for this explicitly, so don't put Hindi words into labels.
+- `1rem` is 18px (`index.css`), so `min-h-14` buttons are 63px.
 - `App` waits for `/api/session` before rendering pages, so the shop cookie exists before parallel requests.

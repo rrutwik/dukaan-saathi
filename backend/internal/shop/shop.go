@@ -76,7 +76,8 @@ func Middleware(st *store.Store, log *slog.Logger, next http.Handler) http.Handl
 }
 
 // Cleanup removes idle shops and expired pending changes until ctx ends.
-func Cleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
+// extra jobs (such as dropping old usage counts) run on the same schedule.
+func Cleanup(ctx context.Context, st *store.Store, log *slog.Logger, extra ...func(context.Context, time.Time) error) {
 	ticker := time.NewTicker(cleanupEvery)
 	defer ticker.Stop()
 	for {
@@ -88,6 +89,11 @@ func Cleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		}
 		if _, err := st.DeleteExpiredPending(ctx, now); err != nil {
 			log.Error("cleanup pending", "err", err)
+		}
+		for _, job := range extra {
+			if err := job(ctx, now); err != nil {
+				log.Error("cleanup", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():

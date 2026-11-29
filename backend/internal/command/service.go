@@ -8,13 +8,18 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"hackos/internal/insight"
 	"hackos/internal/intent"
+	"hackos/internal/ledger"
 	"hackos/internal/match"
 	"hackos/internal/model"
+	"hackos/internal/quota"
+	"hackos/internal/speech"
 	"hackos/internal/store"
 )
 
@@ -25,23 +30,34 @@ const (
 	pendingTTL = 2 * time.Minute
 	// minCommandRunes: shorter input is noise and is never sent to the LLM.
 	minCommandRunes = 2
+	// maxListed caps how many suggestions one reply reads out.
+	maxListed = 5
 )
+
+// Deps are what a Service needs.
+type Deps struct {
+	Store      *store.Store
+	Parser     intent.Parser      // text → intent
+	Voice      intent.VoiceParser // audio → transcript and intent
+	Speaker    speech.Speaker     // reply text → audio
+	Quota      *quota.Guard
+	LLMReady   bool // an LLM key is set
+	VoiceReady bool // a speech-to-text key is set
+	TTSReady   bool // a text-to-speech key is set
+	Log        *slog.Logger
+}
 
 // Service runs commands for one backend.
 type Service struct {
-	store  *store.Store
-	parser intent.Parser
-	log    *slog.Logger
+	Deps
 }
 
 // New builds a Service.
-func New(st *store.Store, parser intent.Parser, log *slog.Logger) *Service {
-	return &Service{store: st, parser: parser, log: log}
-}
+func New(d Deps) *Service { return &Service{Deps: d} }
 
-// Run handles one typed or transcribed command.
+// Run handles one typed command.
 func (s *Service) Run(ctx context.Context, shopID string, role model.Role, text string) (Reply, error) {
-	sh, err := s.store.GetShop(ctx, shopID)
+	sh, err := s.Store.GetShop(ctx, shopID)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -52,13 +68,65 @@ func (s *Service) Run(ctx context.Context, shopID string, role model.Role, text 
 		return w.reply(ReplyClarify, tNotUnderstood()), nil
 	}
 
-	in, err := s.parser.Parse(ctx, text)
+	now := time.Now()
+	if r, ok, err := s.takeLLM(ctx, shopID, now, w); err != nil || !ok {
+		return r, err
+	}
+	today := model.Today(now)
+	in, err := s.Parser.Parse(ctx, text, today)
 	if err != nil {
 		return s.parseFailed(err, w), nil
 	}
-	w = writer{lang: chooseLang(sh.ReplyLanguage, in.Spoken)}
+	return s.answer(ctx, sh, shopID, role, text, in, now)
+}
 
-	r, err := s.handle(ctx, shopID, role, text, in, w)
+// VoiceReply is a reply to a spoken command, with the words heard.
+type VoiceReply struct {
+	Transcript string `json:"transcript"`
+	Reply      Reply  `json:"reply"`
+}
+
+// RunVoice handles one recorded command: speech-to-text, then the same
+// rules as a typed command.
+func (s *Service) RunVoice(ctx context.Context, shopID string, role model.Role, a speech.Audio) (VoiceReply, error) {
+	sh, err := s.Store.GetShop(ctx, shopID)
+	if err != nil {
+		return VoiceReply{}, err
+	}
+	w := writer{lang: chooseLang(sh.ReplyLanguage, "")}
+	if !s.VoiceReady {
+		return VoiceReply{Reply: w.reply(ReplyKeyMissing, tVoiceKeyMissing())}, nil
+	}
+
+	now := time.Now()
+	if ok, err := s.Quota.Take(ctx, shopID, model.UsageSTT, now); err != nil {
+		return VoiceReply{}, err
+	} else if !ok {
+		return VoiceReply{Reply: w.reply(ReplyError, tVoiceLimit())}, nil
+	}
+	if r, ok, err := s.takeLLM(ctx, shopID, now, w); err != nil || !ok {
+		return VoiceReply{Reply: r}, err
+	}
+
+	products, err := s.Store.ListProducts(ctx, shopID)
+	if err != nil {
+		return VoiceReply{}, err
+	}
+	today := model.Today(now)
+	transcript, in, err := s.Voice.ParseVoice(ctx, a, hints(products), today)
+	if err != nil {
+		return VoiceReply{Transcript: transcript, Reply: s.voiceFailed(err, w)}, nil
+	}
+	r, err := s.answer(ctx, sh, shopID, role, transcript, in, now)
+	return VoiceReply{Transcript: transcript, Reply: r}, err
+}
+
+// answer applies the rules to a parsed intent.
+func (s *Service) answer(ctx context.Context, sh store.Shop, shopID string, role model.Role, text string,
+	in intent.Intent, now time.Time) (Reply, error) {
+	w := writer{lang: chooseLang(sh.ReplyLanguage, in.Spoken)}
+	t := &turn{s: s, shopID: shopID, role: role, text: text, now: now, today: model.Today(now), w: w}
+	r, err := t.handle(ctx, in)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -66,45 +134,160 @@ func (s *Service) Run(ctx context.Context, shopID string, role model.Role, text 
 	return r, nil
 }
 
-// Confirm applies a pending change after the user taps Yes.
+// takeLLM counts one LLM call. ok is false, with the reply to send, when
+// today's cap is reached. Without a key nothing is counted.
+func (s *Service) takeLLM(ctx context.Context, shopID string, now time.Time, w writer) (Reply, bool, error) {
+	if !s.LLMReady {
+		return Reply{}, true, nil
+	}
+	ok, err := s.Quota.Take(ctx, shopID, model.UsageLLM, now)
+	if err != nil {
+		return Reply{}, false, err
+	}
+	if !ok {
+		return w.reply(ReplyError, tDailyLimit()), false, nil
+	}
+	return Reply{}, true, nil
+}
+
+// hints are product names for speech recognition, names first, then aliases.
+func hints(products []store.Product) []string {
+	var names, aliases []string
+	for _, p := range products {
+		names = append(names, p.Name)
+		aliases = append(aliases, p.Aliases...)
+	}
+	return append(names, aliases...)
+}
+
+func (s *Service) voiceFailed(err error, w writer) Reply {
+	var busy *speech.BusyError
+	switch {
+	case errors.Is(err, speech.ErrNothingHeard):
+		return w.reply(ReplyClarify, tNothingHeard())
+	case errors.Is(err, speech.ErrKeyNotSet):
+		return w.reply(ReplyKeyMissing, tVoiceKeyMissing())
+	case errors.Is(err, speech.ErrBadKey):
+		return w.reply(ReplyError, tVoiceBadKey())
+	case errors.As(err, &busy):
+		s.Log.Warn("stt failed", "err", err)
+		r := w.reply(ReplyError, tBusy())
+		r.Retry, r.RetryAfterSec = true, int(busy.RetryAfter.Seconds())
+		return r
+	case errors.Is(err, intent.ErrKeyNotSet), errors.Is(err, intent.ErrBadKey), errors.Is(err, intent.ErrBusy):
+		return s.parseFailed(err, w)
+	default:
+		s.Log.Warn("voice failed", "err", err)
+		r := w.reply(ReplyError, tBusy())
+		r.Retry = true
+		return r
+	}
+}
+
+// Speak turns a reply into audio with the provider. ok is false when the
+// browser's own voice should be used instead: no key, today's cap reached,
+// or the provider failed.
+func (s *Service) Speak(ctx context.Context, shopID, text string, lang model.Lang) (speech.Clip, bool, error) {
+	if !s.TTSReady {
+		return speech.Clip{}, false, nil
+	}
+	ok, err := s.Quota.Take(ctx, shopID, model.UsageTTS, time.Now())
+	if err != nil || !ok {
+		return speech.Clip{}, false, err
+	}
+	clip, err := s.Speaker.Speak(ctx, text, lang)
+	if err != nil {
+		s.Log.Warn("tts failed", "err", err)
+		return speech.Clip{}, false, nil
+	}
+	return clip, true, nil
+}
+
+// Confirm applies a pending change after the user taps Yes. The steps are
+// replayed on the current stock, so a change made in between is caught.
 func (s *Service) Confirm(ctx context.Context, shopID string, id int64) (Reply, error) {
-	p, applied, err := s.store.ConfirmPending(ctx, shopID, id, time.Now())
-	w, werr := s.writerFor(ctx, shopID, p.Lang)
+	now := time.Now()
+	today := model.Today(now)
+	c, err := s.Store.ConfirmPending(ctx, shopID, id, now)
+	w, werr := s.writerFor(ctx, shopID, c.Pending.Lang)
 	if werr != nil {
 		return Reply{}, werr
 	}
-	var short *store.InsufficientError
 	switch {
+	case errors.Is(err, store.ErrAlreadyConfirmed):
+		return s.alreadyDone(ctx, shopID, c.Pending.Steps, w, today)
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrExpired):
 		return w.reply(ReplyClarify, tExpired()), nil
-	case errors.As(err, &short):
-		return w.reply(ReplyClarify, tNotEnoughToSell(short.Product)), nil
 	case err != nil:
+		products, perr := s.Store.ListProducts(ctx, shopID)
+		if perr != nil {
+			return Reply{}, perr
+		}
+		if t, ok := ledgerErrorText(err, indexProducts(products), c.Pending.Steps); ok {
+			return w.reply(ReplyClarify, t), nil
+		}
 		return Reply{}, err
 	}
-	r := w.reply(ReplyAnswer, tDone(p.Kind, applied))
-	for _, a := range applied {
-		r.Items = append(r.Items, Item{
-			Name:   a.Product.Name,
-			Before: amount(a.Before, a.Product.Unit, w.displayForm()),
-			After:  amount(a.Product.Stock, a.Product.Unit, w.displayForm()),
-			Low:    a.Product.IsLow(),
+
+	var done []doneProduct
+	var items []Item
+	seen := map[int64]bool{}
+	f := w.displayForm()
+	for i, step := range c.Pending.Steps {
+		if seen[step.ProductID] {
+			continue
+		}
+		seen[step.ProductID] = true
+		p := c.Products[step.ProductID]
+		done = append(done, doneProduct{product: p, sellable: p.Sellable(today)})
+		items = append(items, Item{
+			Name:   p.Name,
+			Before: amount(c.Result.Steps[i].Before, p.Unit, f),
+			After:  amount(p.Stock(), p.Unit, f),
+			Low:    p.IsLow(today),
 		})
 	}
+	r := w.reply(ReplyAnswer, tDone(done))
+	r.Items = items
 	return r, nil
 }
 
 // Cancel drops a pending change after the user taps No.
 func (s *Service) Cancel(ctx context.Context, shopID string, id int64) (Reply, error) {
-	p, err := s.store.CancelPending(ctx, shopID, id)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return Reply{}, err
+	p, cerr := s.Store.CancelPending(ctx, shopID, id)
+	if cerr != nil && !errors.Is(cerr, store.ErrNotFound) && !errors.Is(cerr, store.ErrAlreadyConfirmed) {
+		return Reply{}, cerr
 	}
 	w, err := s.writerFor(ctx, shopID, p.Lang)
 	if err != nil {
 		return Reply{}, err
 	}
+	if errors.Is(cerr, store.ErrAlreadyConfirmed) {
+		return s.alreadyDone(ctx, shopID, p.Steps, w, model.Today(time.Now()))
+	}
 	return w.reply(ReplyAnswer, tCancelled()), nil
+}
+
+// alreadyDone answers a second Yes (or a late No) for a change that was
+// saved: it says so, with today's stock, so it isn't said and counted again.
+func (s *Service) alreadyDone(ctx context.Context, shopID string, steps []ledger.Step, w writer,
+	today model.Date) (Reply, error) {
+	products, err := s.Store.ListProducts(ctx, shopID)
+	if err != nil {
+		return Reply{}, err
+	}
+	byID := indexProducts(products)
+	var done []doneProduct
+	seen := map[int64]bool{}
+	for _, step := range steps {
+		p, ok := byID[step.ProductID]
+		if !ok || seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		done = append(done, doneProduct{product: p, sellable: p.Sellable(today)})
+	}
+	return w.reply(ReplyAnswer, tAlreadyDone(done)), nil
 }
 
 // writerFor uses the pending change's language, or the shop setting when unknown.
@@ -112,7 +295,7 @@ func (s *Service) writerFor(ctx context.Context, shopID string, lang model.Lang)
 	if lang != "" {
 		return writer{lang: lang}, nil
 	}
-	sh, err := s.store.GetShop(ctx, shopID)
+	sh, err := s.Store.GetShop(ctx, shopID)
 	if err != nil {
 		return writer{}, err
 	}
@@ -120,7 +303,8 @@ func (s *Service) writerFor(ctx context.Context, shopID string, lang model.Lang)
 }
 
 // chooseLang applies the reply-language setting. "Same as I speak" follows
-// the language most of the words were in, and defaults to Hindi.
+// the language most of the words were in, and defaults to English when
+// that isn't known yet (for example "key not set").
 func chooseLang(setting model.ReplyLanguage, spoken intent.Spoken) model.Lang {
 	switch setting {
 	case model.ReplyHindi:
@@ -129,7 +313,7 @@ func chooseLang(setting model.ReplyLanguage, spoken intent.Spoken) model.Lang {
 		return model.LangEnglish
 	}
 	if spoken == "" {
-		return model.LangHindi
+		return model.LangEnglish
 	}
 	return spoken.ReplyLang()
 }
@@ -141,7 +325,7 @@ func (s *Service) parseFailed(err error, w writer) Reply {
 	case errors.Is(err, intent.ErrBadKey):
 		return w.reply(ReplyError, tBadKey())
 	default:
-		s.log.Warn("llm parse failed", "err", err)
+		s.Log.Warn("llm parse failed", "err", err)
 		r := w.reply(ReplyError, tBusy())
 		r.Retry = true
 		var busy *intent.BusyError
@@ -152,42 +336,388 @@ func (s *Service) parseFailed(err error, w writer) Reply {
 	}
 }
 
-func (s *Service) handle(ctx context.Context, shopID string, role model.Role, text string,
-	in intent.Intent, w writer) (Reply, error) {
-	products, err := s.store.ListProducts(ctx, shopID)
+// turn is one command being handled: questions are answered as they come,
+// and change steps are collected into one pending change.
+type turn struct {
+	s      *Service
+	shopID string
+	role   model.Role
+	text   string
+	now    time.Time
+	today  model.Date
+	w      writer
+
+	products []store.Product
+	byID     map[int64]store.Product
+	entries  []match.Entry
+	input    *insight.Input // loaded on first use
+
+	answers []text
+	items   []Item
+	notes   []string
+	steps   []ledger.Step
+}
+
+func (t *turn) handle(ctx context.Context, in intent.Intent) (Reply, error) {
+	var steps []intent.Step
+	unknown := false
+	for _, st := range in.Steps {
+		if st.Action == intent.ActionUnknown {
+			unknown = true
+			continue
+		}
+		steps = append(steps, st)
+	}
+	if len(steps) == 0 {
+		return t.w.reply(ReplyClarify, tNotUnderstood()), nil
+	}
+	if in.HasChanges() && in.Confidence < confidenceThreshold {
+		return t.w.reply(ReplyClarify, tUnsure()), nil
+	}
+
+	products, err := t.s.Store.ListProducts(ctx, t.shopID)
+	if err != nil {
+		return Reply{}, err
+	}
+	t.products = products
+	t.byID = indexProducts(products)
+	t.entries = make([]match.Entry, len(products))
+	for i, p := range products {
+		t.entries[i] = match.Entry{ID: p.ID, Name: p.Name, NameHi: p.NameHi, Aliases: p.Aliases}
+	}
+	if unknown {
+		t.note(nUnknownPart())
+	}
+
+	for _, st := range steps {
+		var clarify *Reply
+		if st.Action.ChangesStock() {
+			clarify = t.change(st)
+		} else {
+			clarify, err = t.answer(ctx, st)
+			if err != nil {
+				return Reply{}, err
+			}
+		}
+		if clarify != nil {
+			return *clarify, nil
+		}
+	}
+	return t.finish(ctx)
+}
+
+// note adds a screen-only note, once.
+func (t *turn) note(n text) {
+	s := n(t.w.displayForm())
+	if s != "" && !slices.Contains(t.notes, s) {
+		t.notes = append(t.notes, s)
+	}
+}
+
+func (t *turn) clarify(fn text) *Reply {
+	r := t.w.reply(ReplyClarify, fn)
+	r.Notes = t.notes
+	return &r
+}
+
+// find matches a spoken product to exactly one product.
+func (t *turn) find(productText string) (store.Product, *Reply) {
+	if productText == "" {
+		return store.Product{}, t.clarify(tNotUnderstood())
+	}
+	ids := match.Find(t.entries, productText)
+	switch len(ids) {
+	case 0:
+		return store.Product{}, t.clarify(tNotFound(productText))
+	case 1:
+		return t.byID[ids[0]], nil
+	}
+	options := make([]store.Product, len(ids))
+	for i, id := range ids {
+		options[i] = t.byID[id]
+	}
+	return store.Product{}, t.clarify(tAmbiguous(productText, options))
+}
+
+// insights loads suppliers and sales history the first time a question needs them.
+func (t *turn) insights(ctx context.Context) (insight.Input, error) {
+	if t.input != nil {
+		return *t.input, nil
+	}
+	sups, err := t.s.Store.ListSuppliers(ctx, t.shopID)
+	if err != nil {
+		return insight.Input{}, err
+	}
+	sales, err := t.s.Store.SalesSince(ctx, t.shopID, t.today.AddDays(-insight.HistoryDays))
+	if err != nil {
+		return insight.Input{}, err
+	}
+	t.input = &insight.Input{Products: t.products, Suppliers: sups, Sales: sales, Today: t.today}
+	return *t.input, nil
+}
+
+// answer handles one question step.
+func (t *turn) answer(ctx context.Context, st intent.Step) (*Reply, error) {
+	f := t.w.displayForm()
+	switch st.Action {
+	case intent.ActionCheckStock:
+		p, r := t.find(st.ProductText)
+		if r != nil {
+			return r, nil
+		}
+		if qty, problem := baseQuantity(st, p); problem == qtyOK {
+			t.answers = append(t.answers, tEnough(p, qty, t.today))
+		} else {
+			t.answers = append(t.answers, tStock(p, t.today))
+		}
+		t.items = append(t.items, Item{
+			Name: p.Name, After: amount(p.Sellable(t.today), p.Unit, f), Low: p.IsLow(t.today),
+		})
+
+	case intent.ActionCheckPrice:
+		p, r := t.find(st.ProductText)
+		if r != nil {
+			return r, nil
+		}
+		t.answers = append(t.answers, tPrice(p))
+
+	case intent.ActionSellFirst:
+		p, r := t.find(st.ProductText)
+		if r != nil {
+			return r, nil
+		}
+		sf := insight.SellOrderFor(p, t.today)
+		t.answers = append(t.answers, tSellFirst(sf, t.today))
+		for _, b := range sf.Order {
+			t.items = append(t.items, Item{Name: p.Name, Detail: batchText(b, p.Unit, f)})
+		}
+
+	case intent.ActionLowStock:
+		return nil, t.lowStock(ctx)
+
+	case intent.ActionExpiring:
+		in, err := t.insights(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var risks []insight.ExpiryRisk
+		for _, r := range insight.ExpiryRisks(in) {
+			// A helper hears only what they act on, not return or discount decisions.
+			if t.role.SeesBusiness() || r.Action == insight.ActRemove || r.Action == insight.ActSellFirst {
+				risks = append(risks, r)
+			}
+		}
+		risks = risks[:min(len(risks), maxListed)]
+		t.answers = append(t.answers, tRisks(risks))
+		for _, r := range risks {
+			t.items = append(t.items, Item{
+				Name: r.Product.Name, Amount: amount(r.AtRisk, r.Product.Unit, f),
+				Detail: batchText(r.Batch, r.Product.Unit, f),
+			})
+		}
+
+	case intent.ActionReorder:
+		if !t.role.SeesBusiness() {
+			// Ordering is the owner's decision; a helper gets what is running low.
+			return nil, t.lowStock(ctx)
+		}
+		in, err := t.insights(ctx)
+		if err != nil {
+			return nil, err
+		}
+		list := insight.Reorders(in)
+		list = list[:min(len(list), maxListed)]
+		t.answers = append(t.answers, tReorders(list))
+		for _, r := range list {
+			t.items = append(t.items, Item{
+				Name: r.Product.Name, Amount: amount(r.Qty, r.Product.Unit, f),
+				After: amount(r.Sellable, r.Product.Unit, f), Low: r.Low,
+			})
+		}
+
+	case intent.ActionTodaySummary:
+		ms, err := t.s.Store.MovementsOn(ctx, t.shopID, t.today)
+		if err != nil {
+			return nil, err
+		}
+		t.answers = append(t.answers, tToday(insight.Summarize(ms), t.role.SeesBusiness()))
+	}
+	return nil, nil
+}
+
+// lowStock answers "what is running low", with how long each item lasts.
+func (t *turn) lowStock(ctx context.Context) error {
+	in, err := t.insights(ctx)
+	if err != nil {
+		return err
+	}
+	f := t.w.displayForm()
+	speeds := insight.PerDay(in.Sales, t.today)
+	var low []lowItem
+	for _, p := range t.products {
+		if !p.IsLow(t.today) {
+			continue
+		}
+		sellable := p.Sellable(t.today)
+		low = append(low, lowItem{product: p, sellable: sellable, daysLeft: insight.DaysLeft(sellable, speeds[p.ID])})
+		t.items = append(t.items, Item{Name: p.Name, After: amount(sellable, p.Unit, f), Low: true})
+	}
+	t.answers = append(t.answers, tLowStock(low))
+	return nil
+}
+
+// change turns one change step into a ledger step.
+func (t *turn) change(st intent.Step) *Reply {
+	p, r := t.find(st.ProductText)
+	if r != nil {
+		return r
+	}
+	kind := st.Action.MovementKind()
+	if !t.role.MayRecord(kind) {
+		return t.clarify(tOwnerOnlyDelivery())
+	}
+	if st.SaleRupees > 0 && kind == model.MoveSale && !t.role.MaySetPrice() {
+		return t.clarify(tOwnerOnlyPrice(p))
+	}
+	step := ledger.Step{Kind: kind, ProductID: p.ID, On: t.today}
+	if st.BadDate {
+		t.note(nBadDate())
+	} else if st.On != "" {
+		step.On = st.On
+	}
+
+	switch {
+	case st.All && kind != model.MoveReceived:
+		// "Sab bik gaya" means whatever is left after the earlier steps.
+		after := p.Ledger()
+		if res, err := ledger.Apply(t.ledgerState(), t.steps, t.today); err == nil {
+			after = res.Products[p.ID]
+		}
+		step.Qty = after.Stock()
+		if kind == model.MoveSale {
+			step.Qty = after.Sellable(t.today)
+		}
+		if step.Qty == 0 {
+			return t.clarify(tStock(p, t.today))
+		}
+	default:
+		qty, problem := baseQuantity(st, p)
+		if problem != qtyOK {
+			return t.clarify(problemText(problem, p))
+		}
+		step.Qty = qty
+	}
+
+	switch kind {
+	case model.MoveReceived:
+		step.MRPPaise = rupeesToPaise(st.MRPRupees)
+		step.CostPaise = rupeesToPaise(st.CostRupees)
+		switch {
+		case st.BadExpiry:
+			t.note(nBadExpiry())
+		case st.Expiry != "" && st.Expiry < t.today:
+			return t.clarify(tExpiryPast(p, st.Expiry))
+		default:
+			step.ExpiresOn = st.Expiry
+		}
+	case model.MoveSale:
+		step.SalePaise = rupeesToPaise(st.SaleRupees)
+		if st.CostRupees > 0 || st.MRPRupees > 0 {
+			t.note(nIgnoredPrice())
+		}
+	default:
+		if st.CostRupees > 0 || st.MRPRupees > 0 || st.SaleRupees > 0 {
+			t.note(nIgnoredPrice())
+		}
+	}
+	t.steps = append(t.steps, step)
+	return nil
+}
+
+func (t *turn) ledgerState() map[int64]ledger.Product {
+	state := make(map[int64]ledger.Product, len(t.products))
+	for _, p := range t.products {
+		state[p.ID] = p.Ledger()
+	}
+	return state
+}
+
+// finish answers, or previews the changes and asks for confirmation.
+func (t *turn) finish(ctx context.Context) (Reply, error) {
+	if len(t.steps) == 0 {
+		r := t.w.reply(ReplyAnswer, each(t.answers, " "))
+		r.Items, r.Notes = t.items, t.notes
+		return r, nil
+	}
+
+	res, err := ledger.Apply(t.ledgerState(), t.steps, t.today)
+	if err != nil {
+		fn, ok := ledgerErrorText(err, t.byID, t.steps)
+		if !ok {
+			return Reply{}, err
+		}
+		r := t.w.reply(ReplyClarify, each(append(t.answers, fn), " "))
+		r.Items, r.Notes = t.items, t.notes
+		return r, nil
+	}
+
+	changes := make([]change, len(t.steps))
+	for i, step := range t.steps {
+		c := change{step: step, product: t.byID[step.ProductID], result: res.Steps[i]}
+		for _, e := range res.Effects {
+			if e.Step == i {
+				c.effects = append(c.effects, e)
+			}
+		}
+		changes[i] = c
+	}
+
+	id, err := t.s.Store.CreatePending(ctx, t.shopID, store.Pending{
+		Role: t.role, Transcript: t.text, Lang: t.w.lang, Steps: t.steps,
+	}, t.now, pendingTTL)
 	if err != nil {
 		return Reply{}, err
 	}
 
-	if in.Action == intent.ActionLowStock {
-		return lowStockReply(products, w), nil
+	groups := groupByProduct(changes)
+	r := t.w.reply(ReplyConfirm, each(append(t.answers, tConfirm(groups, t.today)), " "))
+	r.PendingID = id
+	r.Items, r.Notes = t.items, t.notes
+	f := t.w.displayForm()
+	for _, g := range groups {
+		u := g.product.Unit
+		r.Items = append(r.Items, Item{
+			Name:   g.product.Name,
+			Before: amount(g.before(), u, f),
+			After:  amount(g.after(), u, f),
+			Lines:  changeLines(g, t.today, f),
+		})
 	}
-	if in.Action == intent.ActionUnknown || len(in.Items) == 0 {
-		return w.reply(ReplyClarify, tNotUnderstood()), nil
-	}
-	if in.Action.ChangesStock() && in.Confidence < confidenceThreshold {
-		return w.reply(ReplyClarify, tUnsure()), nil
-	}
-
-	resolved, clarify := resolveItems(products, in, w)
-	if clarify != nil {
-		return *clarify, nil
-	}
-
-	switch in.Action {
-	case intent.ActionCheckStock:
-		return stockReply(resolved, w), nil
-	case intent.ActionCheckPrice:
-		return priceReply(resolved, w), nil
-	default:
-		return s.propose(ctx, shopID, role, text, in.Action, resolved, w)
-	}
+	return r, nil
 }
 
-// resolved is one matched product and the quantity said, in base units.
-type resolved struct {
-	product store.Product
-	qty     int64
+// ledgerErrorText explains a ledger refusal. ok is false for other errors.
+func ledgerErrorText(err error, byID map[int64]store.Product, steps []ledger.Step) (text, bool) {
+	var above *ledger.AboveMRPError
+	var short *ledger.NotEnoughError
+	var unknown *ledger.UnknownProductError
+	switch {
+	case errors.As(err, &above):
+		return tAboveMRP(byID[above.ProductID], above.PricePaise, above.MRPPaise), true
+	case errors.As(err, &short):
+		return tNotEnough(byID[short.ProductID], short, steps[short.Step].Kind), true
+	case errors.As(err, &unknown):
+		return tExpired(), true
+	}
+	return nil, false
+}
+
+func indexProducts(products []store.Product) map[int64]store.Product {
+	byID := make(map[int64]store.Product, len(products))
+	for _, p := range products {
+		byID[p.ID] = p
+	}
+	return byID
 }
 
 // qtyProblem is why a spoken quantity can't be used.
@@ -200,71 +730,29 @@ const (
 	qtyWholeOnly
 )
 
-// resolveItems matches every item to exactly one product. For stock
-// changes every item also needs a usable quantity. It returns a clarify
-// reply for the first item that fails.
-func resolveItems(products []store.Product, in intent.Intent, w writer) ([]resolved, *Reply) {
-	entries := make([]match.Entry, len(products))
-	byID := make(map[int64]store.Product, len(products))
-	for i, p := range products {
-		entries[i] = match.Entry{ID: p.ID, Name: p.Name, NameHi: p.NameHi, Aliases: p.Aliases}
-		byID[p.ID] = p
-	}
-
-	out := make([]resolved, 0, len(in.Items))
-	for _, it := range in.Items {
-		ids := match.Find(entries, it.ProductText)
-		if len(ids) == 0 {
-			r := w.reply(ReplyClarify, tNotFound(it.ProductText))
-			return nil, &r
-		}
-		if len(ids) > 1 {
-			options := make([]store.Product, len(ids))
-			for i, id := range ids {
-				options[i] = byID[id]
-			}
-			r := w.reply(ReplyClarify, tAmbiguous(it.ProductText, options))
-			return nil, &r
-		}
-		p := byID[ids[0]]
-		qty, problem := baseQuantity(it, p)
-		if problem != qtyOK {
-			if !in.Action.ChangesStock() {
-				// A question still gets an answer, just without the quantity.
-				qty = 0
-			} else {
-				r := w.reply(ReplyClarify, problemText(problem, p))
-				return nil, &r
-			}
-		}
-		out = append(out, resolved{product: p, qty: qty})
-	}
-	return out, nil
-}
-
 // baseQuantity converts the spoken quantity into the product's base units.
-func baseQuantity(it intent.Item, p store.Product) (int64, qtyProblem) {
-	if it.Quantity <= 0 {
+func baseQuantity(st intent.Step, p store.Product) (int64, qtyProblem) {
+	if st.Quantity <= 0 {
 		return 0, qtyMissing
 	}
-	unit := it.Unit
+	unit := st.Unit
 	if unit == "" {
 		unit = p.Unit
 	}
 	if unit.Dimension() != p.Unit.Dimension() {
 		return 0, qtyUnitMismatch
 	}
-	if unit.Dimension() == model.DimCount && it.Quantity != math.Trunc(it.Quantity) {
+	if unit.Dimension() == model.DimCount && st.Quantity != math.Trunc(st.Quantity) {
 		return 0, qtyWholeOnly
 	}
-	base := int64(math.Round(it.Quantity * float64(unit.BaseFactor())))
+	base := int64(math.Round(st.Quantity * float64(unit.BaseFactor())))
 	if base <= 0 {
 		return 0, qtyMissing
 	}
 	return base, qtyOK
 }
 
-func problemText(problem qtyProblem, p store.Product) func(form) string {
+func problemText(problem qtyProblem, p store.Product) text {
 	switch problem {
 	case qtyUnitMismatch:
 		return tUnitMismatch(p)
@@ -272,112 +760,5 @@ func problemText(problem qtyProblem, p store.Product) func(form) string {
 		return tWholeOnly(p)
 	default:
 		return tNeedQuantity(p)
-	}
-}
-
-func lowStockReply(products []store.Product, w writer) Reply {
-	var low []store.Product
-	for _, p := range products {
-		if p.IsLow() {
-			low = append(low, p)
-		}
-	}
-	r := w.reply(ReplyAnswer, tLowStock(low))
-	for _, p := range low {
-		r.Items = append(r.Items, Item{
-			Name: p.Name, After: amount(p.Stock, p.Unit, w.displayForm()), Low: true,
-		})
-	}
-	return r
-}
-
-func stockReply(items []resolved, w writer) Reply {
-	parts := make([]func(form) string, len(items))
-	lines := make([]Item, len(items))
-	for i, it := range items {
-		if it.qty > 0 {
-			parts[i] = tEnough(it.product, it.qty)
-		} else {
-			parts[i] = tStock(it.product)
-		}
-		lines[i] = Item{
-			Name:  it.product.Name,
-			After: amount(it.product.Stock, it.product.Unit, w.displayForm()),
-			Low:   it.product.IsLow(),
-		}
-	}
-	r := w.reply(ReplyAnswer, joined(parts))
-	r.Items = lines
-	return r
-}
-
-func priceReply(items []resolved, w writer) Reply {
-	parts := make([]func(form) string, len(items))
-	for i, it := range items {
-		parts[i] = tPrice(it.product)
-	}
-	return w.reply(ReplyAnswer, joined(parts))
-}
-
-// propose stores a pending change and asks for confirmation.
-func (s *Service) propose(ctx context.Context, shopID string, role model.Role, text string,
-	action intent.Action, items []resolved, w writer) (Reply, error) {
-	kind := model.MoveReceived
-	if action == intent.ActionRecordSale {
-		kind = model.MoveSale
-	}
-
-	// Combine repeats of one product so before/after stay correct.
-	var changes []change
-	index := map[int64]int{}
-	for _, it := range items {
-		if i, ok := index[it.product.ID]; ok {
-			changes[i].qty += it.qty
-			continue
-		}
-		index[it.product.ID] = len(changes)
-		changes = append(changes, change{product: it.product, qty: it.qty})
-	}
-
-	pending := store.Pending{Kind: kind, Role: role, Transcript: text, Lang: w.lang}
-	for i := range changes {
-		c := &changes[i]
-		delta := c.qty
-		if kind == model.MoveSale {
-			if c.product.Stock < c.qty {
-				r := w.reply(ReplyClarify, tNotEnoughToSell(c.product))
-				return r, nil
-			}
-			delta = -c.qty
-		}
-		c.after = c.product.Stock + delta
-		pending.Changes = append(pending.Changes, store.Change{ProductID: c.product.ID, Delta: delta})
-	}
-
-	id, err := s.store.CreatePending(ctx, shopID, pending, time.Now(), pendingTTL)
-	if err != nil {
-		return Reply{}, err
-	}
-	r := w.reply(ReplyConfirm, tConfirm(kind, changes))
-	r.PendingID = id
-	for _, c := range changes {
-		r.Items = append(r.Items, Item{
-			Name:   c.product.Name,
-			Amount: amount(c.qty, c.product.Unit, w.displayForm()),
-			Before: amount(c.product.Stock, c.product.Unit, w.displayForm()),
-			After:  amount(c.after, c.product.Unit, w.displayForm()),
-		})
-	}
-	return r, nil
-}
-
-// joined concatenates several templates into one.
-func joined(parts []func(form) string) func(form) string {
-	return func(f form) string {
-		texts := make([]string, len(parts))
-		for i, p := range parts {
-			texts[i] = p(f)
-		}
-		return strings.Join(texts, " ")
 	}
 }

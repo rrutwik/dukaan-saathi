@@ -24,7 +24,7 @@ func (s *Store) CreateShop(ctx context.Context, id string, now time.Time) error 
 			id, now.Unix(), now.Unix(), string(model.ReplySameAsSpoken)); err != nil {
 			return fmt.Errorf("insert shop: %w", err)
 		}
-		return seedShop(ctx, tx, id)
+		return seedShop(ctx, tx, id, now)
 	})
 }
 

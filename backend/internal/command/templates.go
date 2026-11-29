@@ -2,139 +2,575 @@ package command
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"hackos/internal/insight"
+	"hackos/internal/ledger"
 	"hackos/internal/model"
 	"hackos/internal/store"
 )
 
-// Every reply text lives here, in three forms: English, Hindi in Roman
+// Every reply sentence lives here, in three forms: English, Hindi in Roman
 // script (screen) and Hindi in Devanagari (speech). Each template returns
-// a function of the form so writer.reply can call it for screen and speech.
+// a function of the form, so writer.reply can call it for screen and speech.
 
-func tStock(p store.Product) func(form) string {
+type text = func(form) string
+
+func each(parts []text, sep string) text {
+	return func(f form) string {
+		out := make([]string, len(parts))
+		for i, p := range parts {
+			out[i] = p(f)
+		}
+		return strings.Join(out, sep)
+	}
+}
+
+// ---- Stock and price questions ----
+
+func tStock(p store.Product, today model.Date) text {
 	return func(f form) string {
 		n := name(p, f)
-		if p.Stock == 0 {
-			return pick(f, n+" is out of stock.", n+" khatam hai.", n+" खत्म है।")
+		sellable := p.Sellable(today)
+		expired := p.Stock() - sellable
+		var s string
+		if sellable == 0 {
+			s = pick(f, n+" is out of stock.", n+" khatam hai.", n+" खत्म है।")
+		} else {
+			a := amount(sellable, p.Unit, f)
+			s = pick(f, fmt.Sprintf("%s: %s in stock.", n, a), fmt.Sprintf("%s %s hai.", n, a), fmt.Sprintf("%s %s है।", n, a))
 		}
-		a := amount(p.Stock, p.Unit, f)
-		return pick(f,
-			fmt.Sprintf("%s: %s in stock.", n, a),
-			fmt.Sprintf("%s %s hai.", n, a),
-			fmt.Sprintf("%s %s है।", n, a))
+		return s + expiredNote(expired, p.Unit, f)
 	}
 }
 
-func tEnough(p store.Product, want int64) func(form) string {
+func tEnough(p store.Product, want int64, today model.Date) text {
 	return func(f form) string {
-		n, a := name(p, f), amount(p.Stock, p.Unit, f)
-		if p.Stock >= want {
-			return pick(f,
-				fmt.Sprintf("Yes, %s: %s in stock.", n, a),
-				fmt.Sprintf("Haan, %s %s hai.", n, a),
-				fmt.Sprintf("हाँ, %s %s है।", n, a))
+		sellable := p.Sellable(today)
+		if sellable == 0 {
+			return tStock(p, today)(f)
 		}
-		if p.Stock == 0 {
-			return tStock(p)(f)
+		n, a := name(p, f), amount(sellable, p.Unit, f)
+		var s string
+		if sellable >= want {
+			s = pick(f, fmt.Sprintf("Yes, %s: %s in stock.", n, a), fmt.Sprintf("Haan, %s %s hai.", n, a), fmt.Sprintf("हाँ, %s %s है।", n, a))
+		} else {
+			s = pick(f, fmt.Sprintf("No, only %s of %s left.", a, n), fmt.Sprintf("Nahi, %s sirf %s hai.", n, a), fmt.Sprintf("नहीं, %s सिर्फ %s है।", n, a))
 		}
-		return pick(f,
-			fmt.Sprintf("No, only %s of %s left.", a, n),
-			fmt.Sprintf("Nahi, %s sirf %s hai.", n, a),
-			fmt.Sprintf("नहीं, %s सिर्फ %s है।", n, a))
+		return s + expiredNote(p.Stock()-sellable, p.Unit, f)
 	}
 }
 
-func tPrice(p store.Product) func(form) string {
-	return func(f form) string {
-		n, pr, u := name(p, f), price(p.PricePaise, f), unitWord(p.Unit, false, f)
-		return pick(f,
-			fmt.Sprintf("%s costs %s per %s.", n, pr, u),
-			fmt.Sprintf("%s %s per %s hai.", n, pr, u),
-			fmt.Sprintf("%s %s प्रति %s है।", n, pr, u))
+func expiredNote(expired int64, u model.Unit, f form) string {
+	if expired <= 0 {
+		return ""
 	}
+	a := amount(expired, u, f)
+	return pick(f, fmt.Sprintf(" %s more are expired; don't sell them.", a),
+		fmt.Sprintf(" %s aur expire ho chuke hain, unhe mat bechiye.", a),
+		fmt.Sprintf(" %s और एक्सपायर हो चुके हैं, उन्हें मत बेचिए।", a))
 }
 
-func tLowStock(low []store.Product) func(form) string {
+func tPrice(p store.Product) text {
 	return func(f form) string {
-		if len(low) == 0 {
-			return pick(f,
-				"Nothing is running low.",
-				"Sab theek hai, kuch bhi kam nahi hai.",
-				"सब ठीक है, कुछ भी कम नहीं है।")
+		n, pr, u, label := name(p, f), price(p.MRPPaise, f), unitWord(p.Unit, false, f), priceLabel(p.Unit, f)
+		s := pick(f,
+			fmt.Sprintf("%s: %s %s per %s.", n, label, pr, u),
+			fmt.Sprintf("%s ka %s %s per %s hai.", n, label, pr, u),
+			fmt.Sprintf("%s का %s %s प्रति %s है।", n, label, pr, u))
+		if p.Unit.Loose() {
+			return s
 		}
-		parts := make([]string, len(low))
-		for i, p := range low {
-			parts[i] = fmt.Sprintf("%s (%s)", name(p, f), amount(p.Stock, p.Unit, f))
-			if f == formHindiSpeech {
-				parts[i] = fmt.Sprintf("%s %s", name(p, f), amount(p.Stock, p.Unit, f))
+		var others []string
+		for _, b := range p.Batches {
+			if b.MRPPaise != p.MRPPaise && !slices.Contains(others, price(b.MRPPaise, f)) {
+				others = append(others, price(b.MRPPaise, f))
 			}
 		}
-		list := strings.Join(parts, ", ")
-		return pick(f,
-			"Running low: "+list+".",
-			"Ye khatam hone wale hain: "+list+".",
-			"ये खत्म होने वाले हैं: "+list+"।")
+		if len(others) > 0 {
+			o := strings.Join(others, ", ")
+			s += pick(f, " Older stock is at "+o+".", " Purana stock "+o+" ka hai.", " पुराना स्टॉक "+o+" का है।")
+		}
+		return s
 	}
 }
 
-// change is one product in a proposed or applied stock change.
+// lowItem is one product at or below its low-stock level.
+type lowItem struct {
+	product  store.Product
+	sellable int64
+	daysLeft float64 // -1 when not selling
+}
+
+func tLowStock(items []lowItem) text {
+	return func(f form) string {
+		if len(items) == 0 {
+			return pick(f, "Nothing is running low.", "Sab theek hai, kuch bhi kam nahi hai.", "सब ठीक है, कुछ भी कम नहीं है।")
+		}
+		parts := make([]string, len(items))
+		for i, it := range items {
+			s := name(it.product, f) + " " + amount(it.sellable, it.product.Unit, f)
+			if it.daysLeft >= 0 {
+				s += pick(f, ", ", ", ", ", ") + daysLeft(it.daysLeft, f) + pick(f, " left", " ka", " का")
+			}
+			parts[i] = s
+		}
+		list := strings.Join(parts, "; ")
+		return pick(f, "Running low: "+list+".", "Ye khatam hone wale hain: "+list+".", "ये खत्म होने वाले हैं: "+list+"।")
+	}
+}
+
+// ---- Suggestions ----
+
+func tReorders(list []insight.Reorder) text {
+	if len(list) == 0 {
+		return func(f form) string {
+			return pick(f, "Nothing needs ordering right now.", "Abhi kuch mangwane ki zaroorat nahi hai.", "अभी कुछ मँगवाने की ज़रूरत नहीं है।")
+		}
+	}
+	parts := make([]text, len(list))
+	for i, r := range list {
+		parts[i] = tReorder(r)
+	}
+	return each(parts, " ")
+}
+
+func tReorder(r insight.Reorder) text {
+	return func(f form) string {
+		n, q, left := name(r.Product, f), amount(r.Qty, r.Product.Unit, f), amount(r.Sellable, r.Product.Unit, f)
+		from := ""
+		if r.Supplier != nil {
+			from = pick(f, " from "+r.Supplier.Name, " "+r.Supplier.Name+" se", " "+r.Supplier.Name+" से")
+		}
+		var why string
+		if r.PerDay > 0 {
+			why = pick(f,
+				fmt.Sprintf("sells %s, %s left, lasts %s", rate(r.PerDay, r.Product.Unit, f), left, daysLeft(r.DaysLeft, f)),
+				fmt.Sprintf("%s bikta hai, %s bacha hai, %s chalega", rate(r.PerDay, r.Product.Unit, f), left, daysLeft(r.DaysLeft, f)),
+				fmt.Sprintf("%s बिकता है, %s बचा है, %s चलेगा", rate(r.PerDay, r.Product.Unit, f), left, daysLeft(r.DaysLeft, f)))
+		} else {
+			why = pick(f, left+" left, below its low-stock level", "sirf "+left+" bacha hai", "सिर्फ "+left+" बचा है")
+		}
+		return pick(f,
+			fmt.Sprintf("Order %s of %s%s (%s).", q, n, from, why),
+			fmt.Sprintf("%s %s%s mangwaiye (%s).", q, n, from, why),
+			fmt.Sprintf("%s %s%s मँगवाइए (%s)।", q, n, from, why))
+	}
+}
+
+func tRisks(list []insight.ExpiryRisk) text {
+	if len(list) == 0 {
+		return func(f form) string {
+			return pick(f, "Nothing is close to expiry.", "Kuch bhi expire hone ke kareeb nahi hai.", "कुछ भी एक्सपायर होने के करीब नहीं है।")
+		}
+	}
+	parts := make([]text, len(list))
+	for i, r := range list {
+		parts[i] = tRisk(r)
+	}
+	return each(parts, " ")
+}
+
+func tRisk(r insight.ExpiryRisk) text {
+	return func(f form) string {
+		n, u := name(r.Product, f), r.Product.Unit
+		all, risk := amount(r.Batch.Qty, u, f), amount(r.AtRisk, u, f)
+		when := dateText(r.Batch.ExpiresOn, f)
+		sup := pick(f, "the supplier", "supplier", "सप्लायर")
+		if r.Supplier != nil {
+			sup = r.Supplier.Name
+		}
+		if r.Action == insight.ActRemove {
+			return pick(f,
+				fmt.Sprintf("%s: %s expired on %s. Take them off the shelf and claim them from %s with the batch details.", n, all, when, sup),
+				fmt.Sprintf("%s: %s %s ko expire ho gaye. Shelf se hataiye aur batch details ke saath %s se claim kijiye.", n, all, when, sup),
+				fmt.Sprintf("%s: %s %s को एक्सपायर हो गए। शेल्फ़ से हटाइए और बैच डिटेल्स के साथ %s से क्लेम कीजिए।", n, all, when, sup))
+		}
+		head := pick(f,
+			fmt.Sprintf("%s: %s of %s may not sell before %s.", n, risk, all, when),
+			fmt.Sprintf("%s: %s mein se %s %s tak shayad na bike.", n, all, risk, when),
+			fmt.Sprintf("%s: %s में से %s %s तक शायद न बिके।", n, all, risk, when))
+		var act string
+		switch r.Action {
+		case insight.ActDiscount:
+			act = pick(f, " Offer a discount or a combo to clear it.", " Discount ya combo dekar nikaliye.", " डिस्काउंट या कॉम्बो देकर निकालिए।")
+		case insight.ActReturn:
+			act = pick(f, " Return them to "+sup+" while returns are still accepted.",
+				" "+sup+" ko return kar dijiye, abhi return ho sakta hai.",
+				" "+sup+" को रिटर्न कर दीजिए, अभी रिटर्न हो सकता है।")
+		default:
+			act = pick(f, " Sell this batch first.", " Ye batch pehle bechiye.", " ये बैच पहले बेचिए।")
+		}
+		return head + act
+	}
+}
+
+func tDead(d insight.Dead) text {
+	return func(f form) string {
+		n, money, stock := name(d.Product, f), price(d.Paise, f), amount(d.Product.Stock(), d.Product.Unit, f)
+		return pick(f,
+			fmt.Sprintf("%s: no sales in %d days; %s is stuck in %s. Try a discount or stop reordering.", n, d.Days, money, stock),
+			fmt.Sprintf("%s: %d din se nahi bika; %s ka maal (%s) pada hai. Discount dijiye ya dobara mat mangwaiye.", n, d.Days, money, stock),
+			fmt.Sprintf("%s: %d दिन से नहीं बिका; %s का माल पड़ा है। डिस्काउंट दीजिए या दोबारा मत मँगवाइए।", n, d.Days, money))
+	}
+}
+
+// tToday summarises the day. Profit and losses are only for the owner.
+func tToday(d insight.Day, business bool) text {
+	return func(f form) string {
+		if d.Sales == 0 && d.Received == 0 && d.Discarded == 0 {
+			return pick(f, "Nothing recorded today yet.", "Aaj abhi tak kuch record nahi hua.", "आज अभी तक कुछ रिकॉर्ड नहीं हुआ।")
+		}
+		in := price(d.RevenuePaise, f)
+		var s string
+		if business {
+			profit := price(d.ProfitPaise, f)
+			s = pick(f,
+				fmt.Sprintf("Today: %d sales, %s in, %s profit.", d.Sales, in, profit),
+				fmt.Sprintf("Aaj: %d bikri, %s aaye, %s munafa.", d.Sales, in, profit),
+				fmt.Sprintf("आज: %d बिक्री, %s आए, %s मुनाफ़ा।", d.Sales, in, profit))
+		} else {
+			s = pick(f,
+				fmt.Sprintf("Today: %d sales, %s in.", d.Sales, in),
+				fmt.Sprintf("Aaj: %d bikri, %s aaye.", d.Sales, in),
+				fmt.Sprintf("आज: %d बिक्री, %s आए।", d.Sales, in))
+		}
+		if d.Received > 0 {
+			s += pick(f, fmt.Sprintf(" %d deliveries.", d.Received), fmt.Sprintf(" %d baar maal aaya.", d.Received), fmt.Sprintf(" %d बार माल आया।", d.Received))
+		}
+		if d.Discarded > 0 && business {
+			loss := price(d.LossPaise, f)
+			s += pick(f, " Loss from thrown-away stock: "+loss+".", " Phenke gaye maal ka nuksan: "+loss+".", " फेंके गए माल का नुकसान: "+loss+"।")
+		}
+		return s
+	}
+}
+
+func tSellFirst(sf insight.SellFirst, today model.Date) text {
+	return func(f form) string {
+		p := sf.Product
+		n := name(p, f)
+		var s string
+		switch len(sf.Order) {
+		case 0:
+			s = pick(f, "There is no "+n+" to sell.", n+" bechne ke liye nahi hai.", n+" बेचने के लिए नहीं है।")
+		case 1:
+			s = pick(f,
+				fmt.Sprintf("%s has one batch: %s.", n, batchText(sf.Order[0], p.Unit, f)),
+				fmt.Sprintf("%s ka ek hi batch hai: %s.", n, batchText(sf.Order[0], p.Unit, f)),
+				fmt.Sprintf("%s का एक ही बैच है: %s।", n, batchText(sf.Order[0], p.Unit, f)))
+		default:
+			first, next := sf.Order[0], sf.Order[1]
+			var why string
+			switch {
+			case first.ExpiresOn != "" && first.ExpiresOn != next.ExpiresOn:
+				why = pick(f, "it expires first, on "+dateText(first.ExpiresOn, f),
+					"ye pehle expire hoga, "+dateText(first.ExpiresOn, f)+" ko",
+					"ये पहले एक्सपायर होगा, "+dateText(first.ExpiresOn, f)+" को")
+			case first.MRPPaise < next.MRPPaise:
+				why = pick(f, "it's older stock at the old MRP", "ye purana stock hai, purane MRP wala", "ये पुराना स्टॉक है, पुराने एमआरपी वाला")
+			default:
+				why = pick(f, "it came in earlier", "ye pehle aaya tha", "ये पहले आया था")
+			}
+			s = pick(f,
+				fmt.Sprintf("Sell %s first (%s), because %s.", n, batchText(first, p.Unit, f), why),
+				fmt.Sprintf("Pehle %s bechiye (%s), kyunki %s.", n, batchText(first, p.Unit, f), why),
+				fmt.Sprintf("पहले %s बेचिए (%s), क्योंकि %s।", n, batchText(first, p.Unit, f), why))
+		}
+		var expired int64
+		for _, b := range sf.Expired {
+			expired += b.Qty
+		}
+		return s + expiredNote(expired, p.Unit, f)
+	}
+}
+
+// batchText describes a batch: "4 packets, MRP ₹14, expires 24 Dec".
+// Loose goods show no price: they all sell at the current rate.
+func batchText(b ledger.Batch, u model.Unit, f form) string {
+	s := amount(b.Qty, u, f)
+	if !u.Loose() {
+		s += ", " + priceLabel(u, f) + " " + price(b.MRPPaise, f)
+	}
+	if b.ExpiresOn != "" {
+		s += pick(f, ", expires "+dateText(b.ExpiresOn, f), ", expiry "+dateText(b.ExpiresOn, f), ", एक्सपायरी "+dateText(b.ExpiresOn, f))
+	}
+	return s
+}
+
+// ---- Stock changes ----
+
+// change pairs a ledger step with its product, for confirm and done text.
 type change struct {
-	product store.Product // Stock is the value before the change
-	qty     int64         // base units, always positive
-	after   int64
+	step    ledger.Step
+	product store.Product
+	result  ledger.StepResult
+	effects []ledger.Effect
 }
 
-func tConfirm(kind model.MovementKind, changes []change) func(form) string {
+// productChanges is every change to one product in one command, in spoken order.
+type productChanges struct {
+	product store.Product
+	changes []change
+}
+
+// before is the stock before the first change, after the stock after the last.
+func (g productChanges) before() int64 { return g.changes[0].result.Before }
+func (g productChanges) after() int64  { return g.changes[len(g.changes)-1].result.After }
+
+// groupByProduct keeps the order in which products were first mentioned.
+func groupByProduct(changes []change) []productChanges {
+	var out []productChanges
+	index := map[int64]int{}
+	for _, c := range changes {
+		i, ok := index[c.product.ID]
+		if !ok {
+			i = len(out)
+			index[c.product.ID] = i
+			out = append(out, productChanges{product: c.product})
+		}
+		out[i].changes = append(out[i].changes, c)
+	}
+	return out
+}
+
+// tConfirm is one short sentence per product:
+// "Maggi: 140 packet aaye (27 Nov), 100 packet bike. Stock 4 se 44 packet. Sahi hai?"
+// Prices and batches are on the card lines, not in the sentence.
+func tConfirm(groups []productChanges, today model.Date) text {
 	return func(f form) string {
-		lines := make([]string, len(changes))
-		for i, c := range changes {
-			n, q := name(c.product, f), amount(c.qty, c.product.Unit, f)
-			before, after := number(c.product.Stock, c.product.Unit), amount(c.after, c.product.Unit, f)
-			if kind == model.MoveSale {
-				lines[i] = pick(f,
-					fmt.Sprintf("Sold %s of %s. Stock goes from %s to %s.", q, n, before, after),
-					fmt.Sprintf("%s %s bik gaye. Stock %s se %s ho jayega.", q, n, before, after),
-					fmt.Sprintf("%s %s बिक गए। स्टॉक %s से %s हो जाएगा।", q, n, before, after))
-			} else {
-				lines[i] = pick(f,
-					fmt.Sprintf("Received %s of %s. Stock goes from %s to %s.", q, n, before, after),
-					fmt.Sprintf("%s %s aaya. Stock %s se %s ho jayega.", q, n, before, after),
-					fmt.Sprintf("%s %s आया। स्टॉक %s से %s हो जाएगा।", q, n, before, after))
-			}
+		lines := make([]string, len(groups))
+		for i, g := range groups {
+			lines[i] = groupLine(g, today, f)
 		}
 		return strings.Join(lines, " ") + pick(f, " Is that right?", " Sahi hai?", " सही है?")
 	}
 }
 
-func tDone(kind model.MovementKind, applied []store.Applied) func(form) string {
-	return func(f form) string {
-		lines := make([]string, len(applied))
-		for i, a := range applied {
-			n, left := name(a.Product, f), amount(a.Product.Stock, a.Product.Unit, f)
-			if kind == model.MoveSale {
-				lines[i] = pick(f,
-					fmt.Sprintf("%s of %s left.", left, n),
-					fmt.Sprintf("%s ab %s bache hain.", n, left),
-					fmt.Sprintf("%s अब %s बचे हैं।", n, left))
-			} else {
-				lines[i] = pick(f,
-					fmt.Sprintf("%s is now %s.", n, left),
-					fmt.Sprintf("%s ab %s hai.", n, left),
-					fmt.Sprintf("%s अब %s है।", n, left))
-			}
+func groupLine(g productChanges, today model.Date, f form) string {
+	u := g.product.Unit
+	phrases := make([]string, len(g.changes))
+	var mrpNote string
+	for i, c := range g.changes {
+		phrases[i] = stepPhrase(c, today, f)
+		if c.result.NewMRP != 0 {
+			label, nw, old := priceLabel(u, f), price(c.result.NewMRP, f), price(c.result.OldMRP, f)
+			mrpNote = pick(f,
+				fmt.Sprintf(" New %s %s (was %s).", label, nw, old),
+				fmt.Sprintf(" Naya %s %s (pehle %s).", label, nw, old),
+				fmt.Sprintf(" नया %s %s, पहले %s।", label, nw, old))
 		}
-		return pick(f, "Done. ", "Ho gaya. ", "हो गया। ") + strings.Join(lines, " ")
+	}
+	before, after := number(g.before(), u), amount(g.after(), u, f)
+	stock := pick(f,
+		fmt.Sprintf("Stock %s → %s.", before, after),
+		fmt.Sprintf("Stock %s se %s.", before, after),
+		fmt.Sprintf("स्टॉक %s से %s।", before, after))
+	end := pick(f, ". ", ". ", "। ")
+	return name(g.product, f) + ": " + strings.Join(phrases, ", ") + end + stock + mrpNote
+}
+
+// stepPhrase is one change in a few words: "100 packet bike", "sold 5 packets at ₹9 per packet".
+func stepPhrase(c change, today model.Date, f form) string {
+	u := c.product.Unit
+	q := amount(c.step.Qty, u, f)
+	var s string
+	switch c.step.Kind {
+	case model.MoveReceived:
+		s = pick(f, "received "+q, q+" aaye", q+" आए")
+	case model.MoveSale:
+		s = pick(f, "sold "+q, q+" bike", q+" बिके")
+		if c.step.SalePaise != 0 {
+			pr, per := price(c.step.SalePaise, f), unitWord(u, false, f)
+			s += pick(f, " at "+pr+" per "+per, " "+pr+" per "+per+" mein", " "+pr+" प्रति "+per+" में")
+		}
+	default:
+		s = pick(f, "removed "+q, q+" hataye", q+" हटाए")
+	}
+	if c.step.On != today {
+		d := dateText(c.step.On, f)
+		s += pick(f, " ("+d+")", " ("+d+")", " "+d+" को")
+	}
+	return s
+}
+
+// receivedDetails describes a delivery: "MRP ₹15, cost ₹12, expiry 24 Dec".
+func receivedDetails(e ledger.Effect, u model.Unit, f form) string {
+	s := priceLabel(u, f) + " " + price(e.MRPPaise, f) + pick(f, ", cost ", ", cost ", ", लागत ") + price(e.CostPaise, f)
+	if e.ExpiresOn != "" {
+		s += pick(f, ", expiry ", ", expiry ", ", एक्सपायरी ") + dateText(e.ExpiresOn, f)
+	}
+	return s
+}
+
+// changeLines are the small lines under a product in the confirm card, one
+// per change: "+140 · MRP ₹15, cost ₹12 · 27 Nov", "−100 · 4 @ ₹14, 96 @ ₹15".
+// Every number said is shown in digits here, so it can be checked.
+func changeLines(g productChanges, today model.Date, f form) []string {
+	u := g.product.Unit
+	out := make([]string, len(g.changes))
+	for i, c := range g.changes {
+		q := number(c.step.Qty, u)
+		var s string
+		switch c.step.Kind {
+		case model.MoveReceived:
+			s = "+" + q + " · " + receivedDetails(c.effects[0], u, f)
+		case model.MoveSale:
+			parts := make([]string, len(c.effects))
+			for j, e := range c.effects {
+				parts[j] = number(-e.Delta, u) + " @ " + price(e.PricePaise, f)
+			}
+			if len(parts) == 1 {
+				s = "−" + q + " @ " + price(c.effects[0].PricePaise, f)
+			} else {
+				s = "−" + q + " · " + strings.Join(parts, ", ")
+			}
+		default:
+			s = "−" + q + " · " + pick(f, "removed", "hataye", "हटाए")
+		}
+		if c.step.On != today {
+			s += " · " + dateText(c.step.On, f)
+		}
+		out[i] = s
+	}
+	return out
+}
+
+// doneProduct is one product's stock after a confirmed change.
+type doneProduct struct {
+	product  store.Product
+	sellable int64
+}
+
+func tDone(products []doneProduct) text {
+	return func(f form) string {
+		return pick(f, "Done. ", "Ho gaya. ", "हो गया। ") + stockLeft(products, f)
 	}
 }
 
-func tCancelled() func(form) string {
+// tAlreadyDone answers a repeated Yes: the change was saved the first time.
+func tAlreadyDone(products []doneProduct) text {
+	return func(f form) string {
+		return pick(f, "This was already saved; no need to say it again. ",
+			"Ye pehle hi save ho chuka hai, dobara bolne ki zaroorat nahi. ",
+			"ये पहले ही सेव हो चुका है, दोबारा बोलने की ज़रूरत नहीं। ") + stockLeft(products, f)
+	}
+}
+
+// stockLeft is "Maggi ab 44 packet hai." for each product.
+func stockLeft(products []doneProduct, f form) string {
+	lines := make([]string, len(products))
+	for i, d := range products {
+		n, left := name(d.product, f), amount(d.sellable, d.product.Unit, f)
+		lines[i] = pick(f,
+			fmt.Sprintf("%s: %s left.", n, left),
+			fmt.Sprintf("%s ab %s hai.", n, left),
+			fmt.Sprintf("%s अब %s है।", n, left))
+	}
+	return strings.Join(lines, " ")
+}
+
+func tAboveMRP(p store.Product, pricePaise, mrp int64) text {
+	return func(f form) string {
+		n, pr, m := name(p, f), price(pricePaise, f), price(mrp, f)
+		return pick(f,
+			fmt.Sprintf("Can't sell %s at %s: its MRP is %s, and selling above MRP isn't allowed. Nothing was changed.", n, pr, m),
+			fmt.Sprintf("%s %s mein nahi bik sakta: MRP %s hai, MRP se zyada lena allowed nahi. Kuch nahi badla.", n, pr, m),
+			fmt.Sprintf("%s %s में नहीं बिक सकता, एमआरपी %s है, एमआरपी से ज़्यादा लेना अलाउड नहीं। कुछ नहीं बदला।", n, pr, m))
+	}
+}
+
+func tNotEnough(p store.Product, e *ledger.NotEnoughError, kind model.MovementKind) text {
+	return func(f form) string {
+		n, want, usable := name(p, f), amount(e.Wanted, p.Unit, f), amount(e.Usable, p.Unit, f)
+		var s string
+		if kind == model.MoveSale {
+			s = pick(f,
+				fmt.Sprintf("Only %s of %s can be sold, so %s can't be recorded.", usable, n, want),
+				fmt.Sprintf("%s sirf %s bech sakte hain, %s record nahi ho sakta.", n, usable, want),
+				fmt.Sprintf("%s सिर्फ %s बेच सकते हैं, %s रिकॉर्ड नहीं हो सकता।", n, usable, want))
+			if e.Expired > 0 {
+				ex := amount(e.Expired, p.Unit, f)
+				s += pick(f, " ("+ex+" more are expired.)", " ("+ex+" expire ho chuke hain.)", " "+ex+" एक्सपायर हो चुके हैं।")
+			}
+		} else {
+			s = pick(f,
+				fmt.Sprintf("There is only %s of %s, so %s can't be removed.", usable, n, want),
+				fmt.Sprintf("%s sirf %s hai, %s nahi hata sakte.", n, usable, want),
+				fmt.Sprintf("%s सिर्फ %s है, %s नहीं हटा सकते।", n, usable, want))
+		}
+		return s + pick(f, " Nothing was changed. Check the stock in Inventory.", " Kuch nahi badla. Inventory mein stock check kijiye.", " कुछ नहीं बदला।")
+	}
+}
+
+func tOwnerOnlyDelivery() text {
+	return func(f form) string {
+		return pick(f,
+			"Only the owner can record deliveries. Nothing was changed. Please ask the owner, or switch to Owner.",
+			"Naya maal sirf Owner record kar sakte hain. Kuch nahi badla. Owner se kahiye.",
+			"नया माल सिर्फ ओनर रिकॉर्ड कर सकते हैं। कुछ नहीं बदला। ओनर से कहिए।")
+	}
+}
+
+func tOwnerOnlyPrice(p store.Product) text {
+	return func(f form) string {
+		n, label := name(p, f), priceLabel(p.Unit, f)
+		return pick(f,
+			fmt.Sprintf("Only the owner can sell %s at a different price. Say it again without the price to record it at the %s, or ask the owner.", n, label),
+			fmt.Sprintf("%s alag daam pe sirf Owner bech sakte hain. Bina daam ke phir boliye, %s pe record hoga, ya Owner se kahiye.", n, label),
+			fmt.Sprintf("%s अलग दाम पे सिर्फ ओनर बेच सकते हैं। बिना दाम के फिर बोलिए, %s पे रिकॉर्ड होगा, या ओनर से कहिए।", n, label))
+	}
+}
+
+func tExpiryPast(p store.Product, d model.Date) text {
+	return func(f form) string {
+		n, when := name(p, f), dateText(d, f)
+		return pick(f,
+			fmt.Sprintf("The expiry for %s (%s) has already passed. Please check the date and say it again.", n, when),
+			fmt.Sprintf("%s ki expiry (%s) nikal chuki hai. Date check karke phir boliye.", n, when),
+			fmt.Sprintf("%s की एक्सपायरी (%s) निकल चुकी है। तारीख चेक करके फिर बोलिए।", n, when))
+	}
+}
+
+// ---- Notes: things said that couldn't be used ----
+
+func nBadDate() text {
+	return func(f form) string {
+		return pick(f, "The date wasn't clear (or was more than 30 days ago), so it's logged as today.",
+			"Date samajh nahi aayi (ya 30 din se purani hai), isliye aaj ki entry hai.", "")
+	}
+}
+
+func nBadExpiry() text {
+	return func(f form) string {
+		return pick(f, "The expiry date wasn't clear, so the delivery is saved without one.",
+			"Expiry date samajh nahi aayi, isliye bina expiry ke save hoga.", "")
+	}
+}
+
+func nIgnoredPrice() text {
+	return func(f form) string {
+		return pick(f, "Cost and MRP are only saved for deliveries; the price said with this sale or removal was ignored.",
+			"Cost aur MRP sirf naye maal ke liye save hote hain; is entry ka price nahi liya.", "")
+	}
+}
+
+func nUnknownPart() text {
+	return func(f form) string {
+		return pick(f, "Part of that wasn't understood and was skipped.", "Ek hissa samajh nahi aaya, use chhod diya.", "")
+	}
+}
+
+// ---- Clarify and errors ----
+
+func tCancelled() text {
 	return func(f form) string {
 		return pick(f, "OK, nothing was changed.", "Theek hai, kuch nahi badla.", "ठीक है, कुछ नहीं बदला।")
 	}
 }
 
-func tNotUnderstood() func(form) string {
+func tNotUnderstood() text {
 	return func(f form) string {
 		return pick(f,
 			`Sorry, I didn't understand. Try something like "Sold 5 packets of Parle-G".`,
@@ -143,7 +579,7 @@ func tNotUnderstood() func(form) string {
 	}
 }
 
-func tUnsure() func(form) string {
+func tUnsure() text {
 	return func(f form) string {
 		return pick(f,
 			"I'm not sure I understood that. Nothing was changed. Please say it again.",
@@ -152,16 +588,16 @@ func tUnsure() func(form) string {
 	}
 }
 
-func tNotFound(text string) func(form) string {
+func tNotFound(s string) text {
 	return func(f form) string {
 		return pick(f,
-			fmt.Sprintf(`Couldn't find "%s" in the shop's list.`, text),
-			fmt.Sprintf(`"%s" dukaan ki list mein nahi mila.`, text),
-			fmt.Sprintf("%s दुकान की लिस्ट में नहीं मिला।", text))
+			fmt.Sprintf(`Couldn't find "%s" in the shop's list.`, s),
+			fmt.Sprintf(`"%s" dukaan ki list mein nahi mila.`, s),
+			fmt.Sprintf("%s दुकान की लिस्ट में नहीं मिला।", s))
 	}
 }
 
-func tAmbiguous(text string, options []store.Product) func(form) string {
+func tAmbiguous(s string, options []store.Product) text {
 	return func(f form) string {
 		names := make([]string, len(options))
 		for i, p := range options {
@@ -169,13 +605,13 @@ func tAmbiguous(text string, options []store.Product) func(form) string {
 		}
 		list := orList(names, f)
 		return pick(f,
-			fmt.Sprintf(`Which "%s"? %s.`, text, list),
-			fmt.Sprintf(`"%s" mein kaunsa? %s.`, text, list),
-			fmt.Sprintf("%s में कौन सा? %s।", text, list))
+			fmt.Sprintf(`Which "%s"? %s.`, s, list),
+			fmt.Sprintf(`"%s" mein kaunsa? %s.`, s, list),
+			fmt.Sprintf("%s में कौन सा? %s।", s, list))
 	}
 }
 
-func tNeedQuantity(p store.Product) func(form) string {
+func tNeedQuantity(p store.Product) text {
 	return func(f form) string {
 		n := name(p, f)
 		return pick(f,
@@ -185,7 +621,7 @@ func tNeedQuantity(p store.Product) func(form) string {
 	}
 }
 
-func tUnitMismatch(p store.Product) func(form) string {
+func tUnitMismatch(p store.Product) text {
 	return func(f form) string {
 		n, u := name(p, f), unitWord(p.Unit, false, f)
 		return pick(f,
@@ -195,7 +631,7 @@ func tUnitMismatch(p store.Product) func(form) string {
 	}
 }
 
-func tWholeOnly(p store.Product) func(form) string {
+func tWholeOnly(p store.Product) text {
 	return func(f form) string {
 		n, u := name(p, f), unitWord(p.Unit, true, f)
 		return pick(f,
@@ -205,17 +641,7 @@ func tWholeOnly(p store.Product) func(form) string {
 	}
 }
 
-func tNotEnoughToSell(p store.Product) func(form) string {
-	return func(f form) string {
-		n, a := name(p, f), amount(p.Stock, p.Unit, f)
-		return pick(f,
-			fmt.Sprintf("Only %s of %s in stock, so that can't be sold. Fix the stock in Inventory first.", a, n),
-			fmt.Sprintf("%s sirf %s hai, itna nahi bik sakta. Pehle Inventory mein stock theek kijiye.", n, a),
-			fmt.Sprintf("%s सिर्फ %s है, इतना नहीं बिक सकता। पहले इन्वेंटरी में स्टॉक ठीक कीजिए।", n, a))
-	}
-}
-
-func tExpired() func(form) string {
+func tExpired() text {
 	return func(f form) string {
 		return pick(f,
 			"That request has expired. Nothing was changed. Please say it again.",
@@ -224,7 +650,7 @@ func tExpired() func(form) string {
 	}
 }
 
-func tKeyMissing() func(form) string {
+func tKeyMissing() text {
 	return func(f form) string {
 		return pick(f,
 			"LLM key not set. Add LLM_API_KEY to .env and restart.",
@@ -233,7 +659,7 @@ func tKeyMissing() func(form) string {
 	}
 }
 
-func tBadKey() func(form) string {
+func tBadKey() text {
 	return func(f form) string {
 		return pick(f,
 			"The LLM key was rejected. Check LLM_API_KEY in .env.",
@@ -242,7 +668,52 @@ func tBadKey() func(form) string {
 	}
 }
 
-func tBusy() func(form) string {
+func tVoiceKeyMissing() text {
+	return func(f form) string {
+		return pick(f,
+			"Voice key not set. Add SARVAM_API_KEY (or GROQ_API_KEY) to .env and restart. You can type instead.",
+			"Voice key set nahi hai. .env mein SARVAM_API_KEY (ya GROQ_API_KEY) daal kar restart kijiye. Abhi likh kar bhejiye.",
+			"वॉइस की सेट नहीं है। अभी लिख कर भेजिए।")
+	}
+}
+
+func tVoiceBadKey() text {
+	return func(f form) string {
+		return pick(f,
+			"The voice key was rejected. Check SARVAM_API_KEY in .env. You can type instead.",
+			"Voice key galat hai. .env mein SARVAM_API_KEY check kijiye. Abhi likh kar bhejiye.",
+			"वॉइस की गलत है। अभी लिख कर भेजिए।")
+	}
+}
+
+func tNothingHeard() text {
+	return func(f form) string {
+		return pick(f,
+			"I didn't hear anything. Hold the mic button while you speak.",
+			"Kuch sunai nahi diya. Mic button dabaa kar rakhiye aur boliye.",
+			"कुछ सुनाई नहीं दिया। माइक बटन दबा कर रखिए और बोलिए।")
+	}
+}
+
+func tVoiceLimit() text {
+	return func(f form) string {
+		return pick(f,
+			"Today's voice limit for the demo is used up. Please type the command instead.",
+			"Aaj ki voice limit khatam ho gayi. Command likh kar bhejiye.",
+			"आज की वॉइस लिमिट खत्म हो गई। कमांड लिख कर भेजिए।")
+	}
+}
+
+func tDailyLimit() text {
+	return func(f form) string {
+		return pick(f,
+			"Today's limit for the demo is used up. Please try again tomorrow.",
+			"Aaj ki limit khatam ho gayi. Kal phir try kijiye.",
+			"आज की लिमिट खत्म हो गई। कल फिर ट्राई कीजिए।")
+	}
+}
+
+func tBusy() text {
 	return func(f form) string {
 		return pick(f,
 			"The assistant is busy right now. Please try again in a moment.",

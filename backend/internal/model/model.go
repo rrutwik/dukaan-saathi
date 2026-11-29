@@ -46,6 +46,12 @@ func (u Unit) Dimension() Dimension {
 	}
 }
 
+// Loose reports whether goods in this unit are weighed or measured out
+// (sugar by the kg, oil by the litre). Loose goods have no printed MRP: the
+// price is the shop's own rate and may change. Packets and pieces carry a
+// printed MRP, which is a legal ceiling.
+func (u Unit) Loose() bool { return u.Dimension() != DimCount }
+
 // BaseFactor is how many base units (grams, millilitres or pieces) one u holds.
 // Stock is always stored as a whole number of base units.
 func (u Unit) BaseFactor() int64 {
@@ -76,13 +82,49 @@ type MovementKind string
 const (
 	MoveSale     MovementKind = "sale"
 	MoveReceived MovementKind = "received"
-	MoveEdit     MovementKind = "edit"
-	MoveUndo     MovementKind = "undo"
+	// MoveDiscard is stock thrown away: expired or damaged.
+	MoveDiscard MovementKind = "discard"
+	MoveEdit    MovementKind = "edit"
+	MoveUndo    MovementKind = "undo"
 )
 
 // ParseMovementKind converts a stored string into a MovementKind.
 func ParseMovementKind(s string) (MovementKind, error) {
-	return parseOneOf(s, []MovementKind{MoveSale, MoveReceived, MoveEdit, MoveUndo}, "movement kind")
+	return parseOneOf(s, []MovementKind{MoveSale, MoveReceived, MoveDiscard, MoveEdit, MoveUndo}, "movement kind")
+}
+
+// MayRecord reports whether the role may record a stock change of kind k.
+// A helper is the owner's worker: they sell and clear expired or damaged
+// stock. Deliveries carry cost, MRP and supplier decisions, so they are
+// the owner's, as are all edits in Inventory.
+func (r Role) MayRecord(k MovementKind) bool {
+	return r == RoleOwner || k == MoveSale || k == MoveDiscard
+}
+
+// MaySetPrice reports whether the role may sell at a price other than the
+// MRP or the current rate. A discount is a business decision.
+func (r Role) MaySetPrice() bool { return r == RoleOwner }
+
+// SeesBusiness reports whether the role sees the owner's business side:
+// profit, cost, losses, and suggestions that are decisions (order, return,
+// discount, dead stock). A helper sees what they act on: expired stock to
+// remove and which batch to sell first.
+func (r Role) SeesBusiness() bool { return r == RoleOwner }
+
+// UsageKind is a kind of paid provider call, counted for the daily caps.
+type UsageKind string
+
+const (
+	UsageLLM UsageKind = "llm" // one command parsed
+	UsageSTT UsageKind = "stt" // one voice clip transcribed
+	UsageTTS UsageKind = "tts" // one reply spoken by the provider
+)
+
+// Money returns the value in paise of qty base units at pricePaise per
+// display unit of u, rounded to the nearest paisa.
+func Money(qty, pricePaise int64, u Unit) int64 {
+	f := u.BaseFactor()
+	return (qty*pricePaise + f/2) / f
 }
 
 // ReplyLanguage is the owner's setting for the language of replies.

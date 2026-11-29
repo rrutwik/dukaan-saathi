@@ -27,6 +27,9 @@ type Reply struct {
 	Heard     string     `json:"heard,omitempty"` // what was understood, in Roman script
 	PendingID int64      `json:"pending_id,omitempty"`
 	Items     []Item     `json:"items,omitempty"`
+	// Notes list things that were said but couldn't be used, so nothing
+	// is dropped silently. Shown on screen, not spoken.
+	Notes []string `json:"notes,omitempty"`
 	// Retry means the same command may work if sent again; the client
 	// shows a retry button, enabled after RetryAfterSec seconds.
 	Retry         bool `json:"retry,omitempty"`
@@ -36,8 +39,11 @@ type Reply struct {
 // Item is one product line in a reply card.
 type Item struct {
 	Name   string `json:"name"`
-	Amount string `json:"amount,omitempty"` // quantity asked, sold or received
+	Amount string `json:"amount,omitempty"` // quantity changed or asked
 	Before string `json:"before,omitempty"` // stock before a change
 	After  string `json:"after,omitempty"`  // stock after a change, or current stock
-	Low    bool   `json:"low,omitempty"`
+	Detail string `json:"detail,omitempty"` // batch, price or expiry details
+	// Lines are one small line per change to this product, in a confirm card.
+	Lines []string `json:"lines,omitempty"`
+	Low   bool     `json:"low,omitempty"`
 }

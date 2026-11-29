@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"hackos/internal/command"
+	"hackos/internal/insight"
 	"hackos/internal/model"
 	"hackos/internal/shop"
 	"hackos/internal/store"
@@ -29,12 +31,11 @@ type API struct {
 	store    *store.Store
 	commands *command.Service
 	log      *slog.Logger
-	llmReady bool
 }
 
-// New builds the API. llmReady reports whether an LLM key is configured.
-func New(st *store.Store, commands *command.Service, log *slog.Logger, llmReady bool) *API {
-	return &API{store: st, commands: commands, log: log, llmReady: llmReady}
+// New builds the API.
+func New(st *store.Store, commands *command.Service, log *slog.Logger) *API {
+	return &API{store: st, commands: commands, log: log}
 }
 
 // Handler returns every route. All but /api/health run inside a shop.
@@ -43,7 +44,12 @@ func (a *API) Handler() http.Handler {
 	shopMux.HandleFunc("GET /api/session", a.session)
 	shopMux.HandleFunc("GET /api/products", a.listProducts)
 	shopMux.HandleFunc("PATCH /api/products/{id}", a.updateProduct)
+	shopMux.HandleFunc("PATCH /api/batches/{id}", a.updateBatch)
+	shopMux.HandleFunc("GET /api/insights", a.insights)
+	shopMux.HandleFunc("GET /api/today", a.todayReport)
 	shopMux.HandleFunc("POST /api/command", a.command)
+	shopMux.HandleFunc("POST /api/voice", a.voice)
+	shopMux.HandleFunc("POST /api/speak", a.speak)
 	shopMux.HandleFunc("POST /api/pending/{id}/confirm", a.confirmPending)
 	shopMux.HandleFunc("POST /api/pending/{id}/cancel", a.cancelPending)
 
@@ -64,30 +70,117 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 type sessionJSON struct {
 	ReplyLanguage model.ReplyLanguage `json:"reply_language"`
 	LowStockCount int                 `json:"low_stock_count"`
+	ExpiringCount int                 `json:"expiring_count"`
+	ReorderCount  int                 `json:"reorder_count"`
 	LLMReady      bool                `json:"llm_ready"`
+	VoiceReady    bool                `json:"voice_ready"` // a speech-to-text key is set
+	TTSReady      bool                `json:"tts_ready"`   // provider voice; otherwise the browser speaks
 }
 
 func (a *API) session(w http.ResponseWriter, r *http.Request) {
-	shopID := shop.FromContext(r.Context())
-	sh, err := a.store.GetShop(r.Context(), shopID)
+	role, ok := readRole(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	shopID := shop.FromContext(ctx)
+	sh, err := a.store.GetShop(ctx, shopID)
 	if err != nil {
 		a.internal(w, "get shop", err)
 		return
 	}
-	products, err := a.store.ListProducts(r.Context(), shopID)
+	products, err := a.store.ListProducts(ctx, shopID)
 	if err != nil {
 		a.internal(w, "list products", err)
 		return
 	}
+	ins, err := a.commands.Insights(ctx, shopID, role)
+	if err != nil {
+		a.internal(w, "insights", err)
+		return
+	}
+	today := model.Today(time.Now())
 	low := 0
 	for _, p := range products {
-		if p.IsLow() {
+		if p.IsLow(today) {
 			low++
 		}
 	}
 	writeJSON(w, http.StatusOK, sessionJSON{
-		ReplyLanguage: sh.ReplyLanguage, LowStockCount: low, LLMReady: a.llmReady,
+		ReplyLanguage: sh.ReplyLanguage, LowStockCount: low,
+		ExpiringCount: len(ins.Expiring), ReorderCount: len(ins.Reorder),
+		LLMReady: a.commands.LLMReady, VoiceReady: a.commands.VoiceReady, TTSReady: a.commands.TTSReady,
 	})
+}
+
+func (a *API) insights(w http.ResponseWriter, r *http.Request) {
+	role, ok := readRole(w, r)
+	if !ok {
+		return
+	}
+	ins, err := a.commands.Insights(r.Context(), shop.FromContext(r.Context()), role)
+	if err != nil {
+		a.internal(w, "insights", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ins)
+}
+
+// movementJSON is one logged change on the Today screen.
+type movementJSON struct {
+	ID         int64              `json:"id"`
+	At         time.Time          `json:"at"`
+	Kind       model.MovementKind `json:"kind"`
+	Product    string             `json:"product"`
+	Unit       model.Unit         `json:"unit"`
+	Qty        float64            `json:"qty"`                   // display units, signed
+	PricePaise int64              `json:"price_paise,omitempty"` // per display unit; a delivery's is its cost, owner only
+	Role       model.Role         `json:"role"`
+}
+
+// todayJSON is the day summary. Profit and losses are only sent to the owner.
+type todayJSON struct {
+	Date         model.Date     `json:"date"`
+	Sales        int            `json:"sales"`
+	RevenuePaise int64          `json:"revenue_paise"`
+	ProfitPaise  *int64         `json:"profit_paise,omitempty"`
+	Received     int            `json:"received"`
+	Discarded    int            `json:"discarded"`
+	LossPaise    *int64         `json:"loss_paise,omitempty"`
+	Movements    []movementJSON `json:"movements"`
+}
+
+func (a *API) todayReport(w http.ResponseWriter, r *http.Request) {
+	role, ok := readRole(w, r)
+	if !ok {
+		return
+	}
+	today := model.Today(time.Now())
+	ms, err := a.store.MovementsOn(r.Context(), shop.FromContext(r.Context()), today)
+	if err != nil {
+		a.internal(w, "movements", err)
+		return
+	}
+	d := insight.Summarize(ms)
+	business := role.SeesBusiness()
+	out := todayJSON{
+		Date: today, Sales: d.Sales, RevenuePaise: d.RevenuePaise,
+		Received: d.Received, Discarded: d.Discarded, Movements: []movementJSON{},
+	}
+	if business {
+		out.ProfitPaise, out.LossPaise = &d.ProfitPaise, &d.LossPaise
+	}
+	for _, m := range ms {
+		mj := movementJSON{
+			ID: m.ID, At: m.CreatedAt, Kind: m.Kind, Product: m.ProductName, Unit: m.Unit,
+			Qty: toDisplay(m.Delta, m.Unit), Role: m.Role,
+		}
+		if m.Kind == model.MoveSale || business {
+			mj.PricePaise = m.PricePaise
+		}
+		out.Movements = append(out.Movements, mj)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 type commandRequest struct {

@@ -19,9 +19,11 @@ const (
 	// requestTimeout bounds one LLM call; the reply must come in seconds.
 	requestTimeout = 15 * time.Second
 	// maxCompletionTokens covers the JSON plus gpt-oss's short reasoning.
-	maxCompletionTokens = 1024
-	// maxItems caps products per command; more is almost surely a misparse.
-	maxItems = 10
+	maxCompletionTokens = 1536
+	// maxSteps caps steps per command; more is almost surely a misparse.
+	maxSteps = 10
+	// maxPastDays: a step dated further back than this is logged as today.
+	maxPastDays = 30
 	// errorBodyBytes is how much of a provider error body is logged.
 	errorBodyBytes = 512
 	// unitNone is the schema's value for "no unit said".
@@ -92,27 +94,36 @@ type chatResponse struct {
 	} `json:"usage"`
 }
 
-// rawIntent is the JSON the model returns, before validation.
+// rawStep and rawIntent are the JSON the model returns, before validation.
+type rawStep struct {
+	Action      string  `json:"action"`
+	ProductText string  `json:"product_text"`
+	Quantity    float64 `json:"quantity"`
+	All         bool    `json:"all"`
+	Unit        string  `json:"unit"`
+	NumberWords string  `json:"number_words"`
+	CostRupees  float64 `json:"cost_rupees"`
+	MRPRupees   float64 `json:"mrp_rupees"`
+	SaleRupees  float64 `json:"sale_rupees"`
+	Expiry      string  `json:"expiry"`
+	Date        string  `json:"date"`
+}
+
 type rawIntent struct {
-	Action string `json:"action"`
-	Items  []struct {
-		ProductText string  `json:"product_text"`
-		Quantity    float64 `json:"quantity"`
-		Unit        string  `json:"unit"`
-		NumberWords string  `json:"number_words"`
-	} `json:"items"`
-	Language   string  `json:"language"`
-	HeardRoman string  `json:"heard_roman"`
-	Confidence float64 `json:"confidence"`
+	Steps      []rawStep `json:"steps"`
+	Language   string    `json:"language"`
+	HeardRoman string    `json:"heard_roman"`
+	Confidence float64   `json:"confidence"`
 }
 
 // Parse sends text to the model and validates the result.
-func (p *ChatParser) Parse(ctx context.Context, text string) (Intent, error) {
+func (p *ChatParser) Parse(ctx context.Context, text string, today model.Date) (Intent, error) {
+	user := fmt.Sprintf("Today is %s (%s).\n%s", today, today.Time().Weekday(), text)
 	body, err := json.Marshal(chatRequest{
 		Model: p.model,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: text},
+			{Role: "user", Content: user},
 		},
 		ResponseFormat: responseFormat{
 			Type:       "json_schema",
@@ -168,7 +179,7 @@ func (p *ChatParser) Parse(ctx context.Context, text string) (Intent, error) {
 	if err := json.Unmarshal([]byte(cr.Choices[0].Message.Content), &raw); err != nil {
 		return Intent{}, fmt.Errorf("decode intent json: %w", err)
 	}
-	return validate(raw), nil
+	return validate(raw, today), nil
 }
 
 // retryAfter reads a Retry-After header given in seconds, capped at maxRetryAfter.
@@ -181,43 +192,60 @@ func retryAfter(header string) time.Duration {
 }
 
 // validate converts the model's strings into typed values once, here.
-// Anything unexpected lowers to unknown or zero rather than failing.
-func validate(raw rawIntent) Intent {
+// Anything unexpected lowers to unknown or zero, and dates that can't be
+// used are flagged so the reply can say so.
+func validate(raw rawIntent, today model.Date) Intent {
 	in := Intent{
-		Action:     ActionUnknown,
 		Spoken:     SpokenHinglish,
 		HeardRoman: strings.TrimSpace(raw.HeardRoman),
 		Confidence: min(max(raw.Confidence, 0), 1),
-	}
-	for _, a := range Actions {
-		if string(a) == raw.Action {
-			in.Action = a
-		}
 	}
 	for _, s := range Spokens {
 		if string(s) == raw.Language {
 			in.Spoken = s
 		}
 	}
-	for _, it := range raw.Items {
-		if len(in.Items) == maxItems {
+	for _, rs := range raw.Steps {
+		if len(in.Steps) == maxSteps {
 			break
 		}
-		text := strings.TrimSpace(it.ProductText)
-		if text == "" {
-			continue
+		st := Step{
+			Action:      ActionUnknown,
+			ProductText: strings.TrimSpace(rs.ProductText),
+			Quantity:    max(rs.Quantity, 0),
+			All:         rs.All,
+			NumberWords: strings.TrimSpace(rs.NumberWords),
+			CostRupees:  max(rs.CostRupees, 0),
+			MRPRupees:   max(rs.MRPRupees, 0),
+			SaleRupees:  max(rs.SaleRupees, 0),
 		}
-		item := Item{
-			ProductText: text,
-			Quantity:    max(it.Quantity, 0),
-			NumberWords: strings.TrimSpace(it.NumberWords),
-		}
-		if it.Unit != unitNone {
-			if u, err := model.ParseUnit(it.Unit); err == nil {
-				item.Unit = u
+		for _, a := range Actions {
+			if string(a) == rs.Action {
+				st.Action = a
 			}
 		}
-		in.Items = append(in.Items, item)
+		if rs.Unit != unitNone {
+			if u, err := model.ParseUnit(rs.Unit); err == nil {
+				st.Unit = u
+			}
+		}
+		if e := strings.TrimSpace(rs.Expiry); e != "" {
+			if d, err := model.ParseDate(e); err == nil {
+				st.Expiry = d
+			} else {
+				st.BadExpiry = true
+			}
+		}
+		if ds := strings.TrimSpace(rs.Date); ds != "" {
+			d, err := model.ParseDate(ds)
+			switch {
+			case err != nil || d > today || today.DaysUntil(d) < -maxPastDays:
+				st.BadDate = true
+			case d < today:
+				st.On = d
+			}
+		}
+		in.Steps = append(in.Steps, st)
 	}
 	return in
 }
@@ -237,23 +265,33 @@ func intentSchema() map[string]any {
 	}
 	str := map[string]any{"type": "string"}
 	num := map[string]any{"type": "number"}
+	stepFields := []string{
+		"action", "product_text", "quantity", "all", "unit", "number_words",
+		"cost_rupees", "mrp_rupees", "sale_rupees", "expiry", "date",
+	}
 	return map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
-		"required":             []string{"action", "items", "language", "heard_roman", "confidence"},
+		"required":             []string{"steps", "language", "heard_roman", "confidence"},
 		"properties": map[string]any{
-			"action": map[string]any{"type": "string", "enum": actions},
-			"items": map[string]any{
+			"steps": map[string]any{
 				"type": "array",
 				"items": map[string]any{
 					"type":                 "object",
 					"additionalProperties": false,
-					"required":             []string{"product_text", "quantity", "unit", "number_words"},
+					"required":             stepFields,
 					"properties": map[string]any{
+						"action":       map[string]any{"type": "string", "enum": actions},
 						"product_text": str,
 						"quantity":     num,
+						"all":          map[string]any{"type": "boolean"},
 						"unit":         map[string]any{"type": "string", "enum": units},
 						"number_words": str,
+						"cost_rupees":  num,
+						"mrp_rupees":   num,
+						"sale_rupees":  num,
+						"expiry":       str,
+						"date":         str,
 					},
 				},
 			},

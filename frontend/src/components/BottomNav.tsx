@@ -4,11 +4,12 @@ import { ui } from "../strings";
 const links = [
   { to: "/", label: ui.navHome },
   { to: "/inventory", label: ui.navInventory },
+  { to: "/today", label: ui.navToday },
 ];
 
 export function BottomNav() {
   return (
-    <nav className="grid grid-cols-2 border-t-2 border-line bg-paper pb-[env(safe-area-inset-bottom)]">
+    <nav className="grid grid-cols-3border-t-2 border-line bg-paper pb-[env(safe-area-inset-bottom)]">
       {links.map((l) => (
         <NavLink
           key={l.to}

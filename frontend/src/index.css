@@ -10,12 +10,16 @@
   --color-line: #cbd5e1;
   --color-brand: #0b3d2e;
   --color-brand-ink: #ffffff;
+  /* Helper mode: the header and the helper's messages turn blue. */
+  --color-helper: #1e40af;
   --color-confirm: #92400e;
   --color-confirm-bg: #fffbeb;
   --color-clarify: #1e3a8a;
   --color-clarify-bg: #eff6ff;
   --color-danger: #991b1b;
   --color-danger-bg: #fef2f2;
+  --color-warn: #92400e;
+  --color-warn-bg: #fffbeb;
   --color-ok: #166534;
   --color-low: #b91c1c;
 }

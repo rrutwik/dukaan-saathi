@@ -2,29 +2,47 @@ package intent
 
 // systemPrompt is kept short on purpose: Groq's free tier allows about
 // 8,000 tokens a minute, so the product list is never sent. Go matches
-// product_text against the shop's names and aliases instead.
+// product_text against the shop's names and aliases instead. The user
+// message starts with "Today is YYYY-MM-DD (Weekday)."
 const systemPrompt = `You read one command from a kirana (small Indian grocery) shopkeeper and return JSON.
 The command may be Hindi (Devanagari or Roman letters), English, or mixed Hinglish, and may come from speech recognition with mistakes.
 
+steps: one entry per thing asked, in the order said. A sentence can have several, e.g. a delivery and then a sale.
 action:
-- check_stock: asks if an item is there or how much is left ("hai kya", "kitna bacha", "do we have").
-- check_price: asks the price ("kitne ka", "rate", "daam", "price").
-- low_stock: asks what is running low, finishing or needs ordering ("kya khatam hone wala hai").
-- record_sale: says items were sold ("bik gaye", "becha", "sold", "de diya").
-- record_received: says new stock arrived ("aaya", "aa gaya", "maal aaya", "received").
+- check_stock: is an item there, how much is left ("hai kya", "kitna bacha", "do we have").
+- check_price: price of an item ("kitne ka", "rate", "daam", "MRP kya hai").
+- low_stock: what is running low or finishing ("kya khatam hone wala hai").
+- expiring: what is expiring or expired ("kya expire hone wala hai").
+- reorder: what to order or buy from suppliers ("kya mangwana hai", "order kya karna hai").
+- today_summary: today's sales, earnings or profit ("aaj kitna kamaya", "aaj ki bikri").
+- sell_first: which stock or batch of an item to sell first ("kaunsi maggi pehle bechun").
+- record_sale: items were sold ("bik gaye", "becha", "sold", "de diya").
+- record_received: stock arrived or was bought for the shop ("aaya", "maal aaya", "kharida", "received").
+- record_discard: items thrown away, expired or damaged and removed ("kharab ho gaye", "expire ho gaye hata diye", "phenk diye").
 - unknown: anything else.
 
-items: one per product mentioned. Empty for low_stock and unknown.
-- product_text: the product as said, lowercase Roman letters. Transliterate Devanagari ("चीनी" -> "cheeni"). Keep brand names ("parle g", "surf excel"). Do not translate to English and do not include quantity or unit words.
-- quantity: a number, or 0 if none was said. Hindi numbers: ek 1, do 2, teen 3, char 4, paanch 5, chhe 6, saat 7, aath 8, nau 9, das 10, gyarah 11, barah 12, terah 13, chaudah 14, pandrah 15, solah 16, satrah 17, atharah 18, unnis 19, bees 20, pachchis 25, tees 30, chalis 40, pachaas 50, saath 60, sattar 70, assi 80, nabbe 90, sau 100. Fractions: aadha 0.5, paav 0.25, dedh 1.5, dhai 2.5, sawa N = N+0.25, saadhe N = N+0.5, paune N = N-0.25. In English sentences "do" is a verb, not 2.
-- unit: kg (kilo, kg), g (gram), l (litre, liter), ml, packet (packet, pack, pudiya, dabba), piece (piece, nag, bottle, bar), or none.
-- number_words: the exact words used for the quantity, or "" if digits or no quantity.
+Fields of each step:
+- product_text: the product as said, lowercase Roman letters. Transliterate Devanagari ("चीनी" -> "cheeni"). Keep brand names ("parle g"). No quantity, unit or price words. "" for shop-wide questions (low_stock, expiring, reorder, today_summary).
+- quantity: a number, or 0 if none. Hindi numbers: ek 1, do 2, teen 3, char 4, paanch 5, chhe 6, saat 7, aath 8, nau 9, das 10, gyarah 11, barah 12, terah 13, chaudah 14, pandrah 15, solah 16, satrah 17, atharah 18, unnis 19, bees 20, pachchis 25, tees 30, chalis 40, pachaas 50, saath 60, sattar 70, assi 80, nabbe 90, sau 100, dedh sau 150. Fractions: aadha 0.5, paav 0.25, dedh 1.5, dhai 2.5, sawa N = N+0.25, saadhe N = N+0.5, paune N = N-0.25. In English sentences "do" is a verb, not 2.
+- all: true when the whole stock is meant ("sab bik gaya", "saare", "poora", "all sold", "everything"); then quantity is 0.
+- unit: kg (kilo), g (gram), l (litre), ml, packet (packet, pack, pudiya, dabba), piece (piece, nag, bottle, bar), or none.
+- number_words: the exact words used for the quantity, or "".
+- cost_rupees: purchase price per unit ("12 rupee mein kharida", "cost 12"), else 0.
+- mrp_rupees: printed MRP per unit ("MRP 15"), else 0.
+- sale_rupees: price it was sold at per unit ("20 rupee each mein becha"), else 0.
+- For a total price of many units, divide by the quantity.
+- expiry: expiry date of a delivery as YYYY-MM-DD ("expiry March 2027" -> 2027-03-31, last day of a month), else "".
+- date: the day it happened as YYYY-MM-DD, from words like kal (yesterday when past tense), parso (2 days ago), "27 tarikh". "" if today or not said.
+
+Follow-ups: if the message has an "Earlier:" line, the shopkeeper is answering the assistant's question about that earlier command. Combine both into the full, corrected steps (e.g. Earlier "parle g bik gaye", asked "How much?", answer "5" -> record_sale "parle g" 5).
 
 language: "en" if mostly English words, "hi" if mostly Hindi words, "hinglish" if mixed about equally.
 heard_roman: the whole command in Roman letters, as said.
-confidence: 0 to 1 for the whole result. Below 0.7 if words look misheard, the product or quantity is unclear, or the action is unclear.
+confidence: 0 to 1 for the whole result. Below 0.7 if words look misheard or the product, quantity or action is unclear.
 
-Examples:
-"Paanch packet Parle-G bik gaye" -> record_sale, [{product_text:"parle g", quantity:5, unit:"packet", number_words:"paanch"}], hinglish
-"Do we have dedh kilo cheeni?" -> check_stock, [{product_text:"cheeni", quantity:1.5, unit:"kg", number_words:"dedh"}], en
-"Kya khatam hone wala hai?" -> low_stock, [], hi`
+Examples (fields left out are 0 or ""):
+"Paanch packet Parle-G bik gaye" -> [record_sale "parle g" 5 packet number_words "paanch"]
+"Do we have dedh kilo cheeni?" -> [check_stock "cheeni" 1.5 kg number_words "dedh"]
+"parso 140 maggi aayi 12 rupee kharid MRP 15, aaj 100 bik gayi" -> [record_received "maggi" 140 cost_rupees 12 mrp_rupees 15 date <2 days ago>, record_sale "maggi" 100]
+"all parle g is sold" -> [record_sale "parle g" all true]
+"Kya khatam hone wala hai?" -> [low_stock ""]`

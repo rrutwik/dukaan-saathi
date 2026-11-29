@@ -19,7 +19,7 @@ export function RoleSwitch() {
           aria-checked={role === o.role}
           onClick={() => setRole(o.role)}
           className={`min-h-14 rounded-lg px-3 font-semibold ${
-            role === o.role ? "bg-paper text-brand" : "text-brand-ink"
+            role === o.role ? `bg-paper ${o.role === "helper" ? "text-helper" : "text-brand"}` : "text-brand-ink"
           }`}
         >
           {o.label}

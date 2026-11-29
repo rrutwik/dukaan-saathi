@@ -15,7 +15,9 @@ import (
 	"hackos/internal/command"
 	"hackos/internal/config"
 	"hackos/internal/intent"
+	"hackos/internal/quota"
 	"hackos/internal/shop"
+	"hackos/internal/speech"
 	"hackos/internal/store"
 )
 
@@ -59,17 +61,43 @@ func run(log *slog.Logger) error {
 		log.Warn("LLM_API_KEY not set; commands will reply \"key not set\"")
 	}
 
-	commands := command.New(st, parser, log)
+	// Speech-to-text: Sarvam first, Groq Whisper as the fallback.
+	sarvam := speech.NewSarvam(cfg.Sarvam.BaseURL, cfg.Sarvam.APIKey, log)
+	stt := speech.Chain{sarvam, speech.NewWhisper(cfg.Whisper.BaseURL, cfg.Whisper.APIKey, cfg.Whisper.Model, log)}
+	voiceReady := cfg.Sarvam.APIKey != "" || cfg.Whisper.APIKey != ""
+	ttsReady := cfg.Sarvam.APIKey != ""
+	var speaker speech.Speaker = speech.NoSpeaker{}
+	if ttsReady {
+		speaker = sarvam
+	} else {
+		log.Warn("SARVAM_API_KEY not set; replies use the browser's voice")
+	}
+	if !voiceReady {
+		log.Warn("no speech-to-text key; the mic replies \"voice key not set\"")
+	}
+
+	guard := quota.New(st, quota.Daily{LLM: cfg.Daily.LLM, STT: cfg.Daily.STT, TTS: cfg.Daily.TTS})
+	commands := command.New(command.Deps{
+		Store:      st,
+		Parser:     parser,
+		Voice:      intent.Pipeline{STT: stt, Text: parser},
+		Speaker:    speaker,
+		Quota:      guard,
+		LLMReady:   llmReady,
+		VoiceReady: voiceReady,
+		TTSReady:   ttsReady,
+		Log:        log,
+	})
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           api.New(st, commands, log, llmReady).Handler(),
+		Handler:           api.New(st, commands, log).Handler(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       idleTimeout,
 	}
 
-	go shop.Cleanup(ctx, st, log)
+	go shop.Cleanup(ctx, st, log, guard.Cleanup)
 
 	errCh := make(chan error, 1)
 	go func() {

@@ -11,27 +11,57 @@ import (
 	"hackos/internal/model"
 )
 
-// Action is what the shopkeeper wants.
+// Action is what one step of a command asks for.
 type Action string
 
 const (
-	ActionCheckStock     Action = "check_stock"
-	ActionCheckPrice     Action = "check_price"
-	ActionLowStock       Action = "low_stock"
+	// Questions.
+	ActionCheckStock   Action = "check_stock"
+	ActionCheckPrice   Action = "check_price"
+	ActionLowStock     Action = "low_stock"
+	ActionExpiring     Action = "expiring"
+	ActionReorder      Action = "reorder"
+	ActionTodaySummary Action = "today_summary"
+	ActionSellFirst    Action = "sell_first"
+	// Stock changes.
 	ActionRecordSale     Action = "record_sale"
 	ActionRecordReceived Action = "record_received"
-	ActionUnknown        Action = "unknown"
+	ActionRecordDiscard  Action = "record_discard"
+
+	ActionUnknown Action = "unknown"
 )
 
 // Actions lists every action, in the order given to the LLM.
 var Actions = []Action{
-	ActionCheckStock, ActionCheckPrice, ActionLowStock,
-	ActionRecordSale, ActionRecordReceived, ActionUnknown,
+	ActionCheckStock, ActionCheckPrice, ActionLowStock, ActionExpiring, ActionReorder,
+	ActionTodaySummary, ActionSellFirst, ActionRecordSale, ActionRecordReceived,
+	ActionRecordDiscard, ActionUnknown,
 }
 
 // ChangesStock reports whether the action would change stock if confirmed.
 func (a Action) ChangesStock() bool {
-	return a == ActionRecordSale || a == ActionRecordReceived
+	return a == ActionRecordSale || a == ActionRecordReceived || a == ActionRecordDiscard
+}
+
+// NeedsProduct reports whether the action is about one product.
+func (a Action) NeedsProduct() bool {
+	switch a {
+	case ActionCheckStock, ActionCheckPrice, ActionRecordSale, ActionRecordReceived, ActionRecordDiscard:
+		return true
+	}
+	return false
+}
+
+// MovementKind maps a change action to the movement it creates.
+func (a Action) MovementKind() model.MovementKind {
+	switch a {
+	case ActionRecordSale:
+		return model.MoveSale
+	case ActionRecordReceived:
+		return model.MoveReceived
+	default:
+		return model.MoveDiscard
+	}
 }
 
 // Spoken is the language the command was mostly said in.
@@ -55,26 +85,47 @@ func (s Spoken) ReplyLang() model.Lang {
 	return model.LangHindi
 }
 
-// Item is one product mentioned in the command.
-type Item struct {
-	ProductText string     // as said, in Roman letters
+// Step is one thing the command asks for, in spoken order.
+type Step struct {
+	Action      Action
+	ProductText string     // as said, in Roman letters; "" for shop-wide questions
 	Quantity    float64    // 0 when no quantity was said
+	All         bool       // "sab", "saara", "all": the whole stock of the product
 	Unit        model.Unit // empty when no unit was said
 	NumberWords string     // the quantity's words as said, e.g. "pandrah"
+	CostRupees  float64    // purchase price per unit; 0 = not said
+	MRPRupees   float64    // printed MRP per unit; 0 = not said
+	SaleRupees  float64    // price sold at per unit; 0 = not said
+	Expiry      model.Date // "" = not said
+	On          model.Date // when it happened; "" = today
+
+	// Set by validation when something said couldn't be used.
+	BadExpiry bool // an expiry was said but wasn't a valid date
+	BadDate   bool // a date was said but wasn't valid or was out of range
 }
 
 // Intent is the parsed command.
 type Intent struct {
-	Action     Action
-	Items      []Item
+	Steps      []Step
 	Spoken     Spoken
 	HeardRoman string  // the whole command in Roman letters
 	Confidence float64 // 0 to 1
 }
 
-// Parser turns text into an Intent.
+// HasChanges reports whether any step would change stock.
+func (in Intent) HasChanges() bool {
+	for _, s := range in.Steps {
+		if s.Action.ChangesStock() {
+			return true
+		}
+	}
+	return false
+}
+
+// Parser turns text into an Intent. today lets the model resolve "kal",
+// "parso" and expiry dates.
 type Parser interface {
-	Parse(ctx context.Context, text string) (Intent, error)
+	Parse(ctx context.Context, text string, today model.Date) (Intent, error)
 }
 
 var (
@@ -102,4 +153,6 @@ func (e *BusyError) Is(target error) bool { return target == ErrBusy }
 type NoKeyParser struct{}
 
 // Parse always reports that the key is not set.
-func (NoKeyParser) Parse(context.Context, string) (Intent, error) { return Intent{}, ErrKeyNotSet }
+func (NoKeyParser) Parse(context.Context, string, model.Date) (Intent, error) {
+	return Intent{}, ErrKeyNotSet
+}
