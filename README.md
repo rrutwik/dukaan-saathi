@@ -1,5 +1,8 @@
 # Dukaan Saathi
 
+[![CI](https://github.com/rrutwik/dukan-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/rrutwik/dukan-helper/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/rrutwik/dukan-helper/actions/workflows/codeql.yml/badge.svg)](https://github.com/rrutwik/dukan-helper/actions/workflows/codeql.yml)
+
 A voice-first assistant for small kirana shops in India. The shopkeeper holds the mic and says what happened, in Hindi, English or Hinglish, without stopping work: what sold, what arrived, what is running low, what will expire, what to order.
 
 ## Run it

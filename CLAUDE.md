@@ -115,6 +115,17 @@ For local development, run `go -C backend run ./cmd/server` (API on :8080) and `
 
 There are no tests. Don't add any unless the owner asks.
 
+**GitHub:** the public repo is `rrutwik/dukan-helper`, with default branch `main`. Workflows in `.github/`:
+- `ci.yml` checks both apps:
+  - **Go:** gofmt, vet, build, govulncheck;
+  - **frontend:** `npm ci`, build, `npm audit --audit-level=high`;
+  - **stack:** `docker compose up` with no `.env`, then checks the page title, `/api/health`, a seeded product and a `key_missing` reply. This is the submission's "starts without keys" rule, run on every push.
+- `codeql.yml` runs CodeQL `security-extended` for Go and TypeScript, weekly too.
+- `security.yml` runs gitleaks over the full history, plus dependency review on pull requests.
+- `dependabot.yml` sends weekly updates for gomod, npm, the Docker base images and the actions.
+
+Actions are pinned to exact version tags (for example `actions/checkout@v7.0.1`), not SHAs: the owner's choice. Check the latest release with `gh api repos/<owner>/<action>/releases/latest` before bumping.
+
 ## Architecture
 
 **Containers.** `docker-compose.yml` runs `api` (Go, port 8080, SQLite on the `shopdata` volume at `/data/shop.db`) and `web` (nginx). nginx serves `frontend/dist`, proxies `/api/` to `api:8080`, and passes `X-Forwarded-Proto` through so cookies are `Secure` behind the Cloudflare tunnel. `.env` is optional (`required: false`).
