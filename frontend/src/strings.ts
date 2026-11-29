@@ -125,9 +125,14 @@ export const ui = {
   todayTitle: "Today",
   moneyIn: "Money in",
   profit: "Profit",
+  lossOnSales: "Loss on sales",
+  profitSub: "Sales minus what the goods cost",
   loss: "Thrown away",
   salesCount: (n: number) => (n === 1 ? "1 sale" : `${n} sales`),
-  receivedCount: (n: number) => (n === 1 ? "1 delivery" : `${n} deliveries`),
+  salesAndDeliveries: (sales: number, deliveries: number) =>
+    `${sales === 1 ? "1 sale" : `${sales} sales`}, ${deliveries === 1 ? "1 delivery" : `${deliveries} deliveries`}`,
+  belowCost: (names: string) =>
+    `Sold below cost today: ${names}. If a delivery's total price was saved as the cost per unit, fix that batch's cost in Inventory.`,
   discardedCount: (n: number) => (n === 1 ? "1 item removed" : `${n} items removed`),
   noMovements: "Nothing recorded today yet. Sales and deliveries you confirm show up here.",
   by: (role: string) => `by ${role}`,

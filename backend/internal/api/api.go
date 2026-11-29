@@ -153,14 +153,17 @@ type movementJSON struct {
 
 // todayJSON is the day summary. Profit and losses are only sent to the owner.
 type todayJSON struct {
-	Date         model.Date     `json:"date"`
-	Sales        int            `json:"sales"`
-	RevenuePaise int64          `json:"revenue_paise"`
-	ProfitPaise  *int64         `json:"profit_paise,omitempty"`
-	Received     int            `json:"received"`
-	Discarded    int            `json:"discarded"`
-	LossPaise    *int64         `json:"loss_paise,omitempty"`
-	Movements    []movementJSON `json:"movements"`
+	Date         model.Date `json:"date"`
+	Sales        int        `json:"sales"`
+	RevenuePaise int64      `json:"revenue_paise"`
+	ProfitPaise  *int64     `json:"profit_paise,omitempty"`
+	Received     int        `json:"received"`
+	Discarded    int        `json:"discarded"`
+	LossPaise    *int64     `json:"loss_paise,omitempty"`
+	// BelowCost names products sold under their saved cost today, owner
+	// only: usually a delivery whose total price was saved as the unit cost.
+	BelowCost []string       `json:"below_cost,omitempty"`
+	Movements []movementJSON `json:"movements"`
 }
 
 func (a *API) todayReport(w http.ResponseWriter, r *http.Request) {
@@ -183,6 +186,7 @@ func (a *API) todayReport(w http.ResponseWriter, r *http.Request) {
 	}
 	if business {
 		out.ProfitPaise, out.LossPaise = &d.ProfitPaise, &d.LossPaise
+		out.BelowCost = d.BelowCost
 	}
 	for _, m := range ms {
 		mj := movementJSON{

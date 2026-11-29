@@ -138,5 +138,6 @@ export interface Today {
   received: number;
   discarded: number;
   loss_paise?: number; // owner only
+  below_cost?: string[]; // owner only: products sold under their saved cost today
   movements: Movement[];
 }

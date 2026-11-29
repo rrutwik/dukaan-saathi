@@ -42,12 +42,16 @@ export function Today() {
       <div className="mx-auto max-w-4xl px-4 py-5 lg:px-8">
         <h1 className="font-display text-3xl font-bold">{ui.todayTitle}</h1>
         <section className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3">
-          <Stat label={ui.moneyIn} value={rupees(d.revenue_paise)} sub={ui.salesCount(d.sales)} />
+          <Stat
+            label={ui.moneyIn}
+            value={rupees(d.revenue_paise)}
+            sub={d.received > 0 ? ui.salesAndDeliveries(d.sales, d.received) : ui.salesCount(d.sales)}
+          />
           {d.profit_paise !== undefined && (
             <Stat
-              label={negative ? ui.loss : ui.profit}
+              label={negative ? ui.lossOnSales : ui.profit}
               value={rupees(Math.abs(d.profit_paise))}
-              sub={ui.receivedCount(d.received)}
+              sub={ui.profitSub}
               danger={negative}
             />
           )}
@@ -55,6 +59,11 @@ export function Today() {
             <Stat label={ui.loss} value={rupees(d.loss_paise)} sub={ui.discardedCount(d.discarded)} danger />
           )}
         </section>
+        {d.below_cost && d.below_cost.length > 0 && (
+          <p className="mt-3 rounded-xl bg-warn-bg p-3 font-semibold text-warn" role="note">
+            {ui.belowCost(d.below_cost.join(", "))}
+          </p>
+        )}
 
         {d.movements.length === 0 ? (
           <p className="mt-6 max-w-prose text-lg text-muted">{ui.noMovements}</p>

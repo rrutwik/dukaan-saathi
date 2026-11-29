@@ -56,7 +56,7 @@ func run(log *slog.Logger) error {
 	var parser intent.Parser = intent.NoKeyParser{}
 	llmReady := cfg.LLM.APIKey != ""
 	if llmReady {
-		parser = intent.NewChatParser(cfg.LLM.BaseURL, cfg.LLM.APIKey, cfg.LLM.Model, log)
+		parser = intent.NewCachedParser(intent.NewChatParser(cfg.LLM.BaseURL, cfg.LLM.APIKey, cfg.LLM.Model, log))
 	} else {
 		log.Warn("LLM_API_KEY not set; commands will reply \"key not set\"")
 	}

@@ -9,7 +9,9 @@ Steps 1 and 1b (batches, expiry, multi-step commands, explained suggestions, Tod
 - Undo, Settings and the weekly count;
 - follow-ups that use the previous exchange;
 - the "ack" action, and the guard against a cost above the MRP;
-- a responsive redesign of the frontend for phone, tablet and laptop. The full plan is in `/Users/rutwik/.claude/plans/distributed-dancing-chipmunk.md`.
+- a responsive redesign of the frontend for phone, tablet and laptop.
+
+Step 4 was written on 2026-11-29: the intent cache, the README update, and the nginx header fix. The owner still has to run the fresh-clone check and the live link (see the README). The full plan is in `/Users/rutwik/.claude/plans/distributed-dancing-chipmunk.md`.
 
 ## Decisions
 
@@ -122,6 +124,7 @@ There are no tests. Don't add any unless the owner asks.
 1. `internal/shop` middleware loads or creates the demo shop from the `shop` cookie. Every route except `/api/health` runs inside it. Get the id with `shop.FromContext`.
 2. `internal/intent` sends only the system prompt (`prompt.go`) and the user's text, prefixed with "Today is YYYY-MM-DD", to the LLM, with a strict JSON schema. It returns an `Intent`: up to 10 steps in spoken order (action, product, quantity or "all", unit, cost/MRP/sale price, expiry, date), spoken language, `heard_roman` and confidence. Go validates dates once there.
    - The product list is never in the prompt, because Groq's free tier is about 8K tokens a minute.
+   - `intent.CachedParser` (in memory, 1,000 entries) shares parses across shops, keyed by date and normalised text. It never caches follow-ups, errors, parses under 0.7 confidence, or parses with an unknown step. A cache hit still counts against the LLM quota.
    - Token usage is logged per call as "llm usage".
    - With no key it uses `NoKeyParser`, which leads to a `key_missing` reply.
 3. `internal/command`:
