@@ -13,6 +13,8 @@ USER app
 ENV ADDR=:8080 \
     DB_PATH=/data/shop.db
 EXPOSE 8080
-HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+# nginx waits for this check. While starting, check every second so the page
+# is up about a second after the API, not after the first 10 s interval.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --start-interval=1s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/api/health || exit 1
 ENTRYPOINT ["server"]

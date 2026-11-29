@@ -23,6 +23,11 @@ updates:
     directories: [/backend, /frontend]
     schedule:
       interval: weekly
+    ignore:
+      # Odd nginx minors (1.31, 1.33) are mainline, not stable. Patches still
+      # come; move to the next even (stable) minor by hand.
+      - dependency-name: nginx
+        update-types: [version-update:semver-minor]
 
   - package-ecosystem: github-actions
     directory: /

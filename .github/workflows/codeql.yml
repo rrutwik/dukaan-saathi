@@ -44,9 +44,12 @@ jobs:
           build-mode: ${{ matrix.build-mode }}
           queries: security-extended
 
+      # CodeQL's Go tracer saw no code with "go -C backend build", so build
+      # from the backend directory instead.
       - if: matrix.language == 'go'
         name: Build backend
-        run: go -C backend build ./...
+        working-directory: backend
+        run: go build ./...
 
       - uses: github/codeql-action/analyze@v4.39.5
         with:
