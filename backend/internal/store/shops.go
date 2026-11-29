@@ -59,6 +59,14 @@ func (s *Store) GetShop(ctx context.Context, id string) (Shop, error) {
 	return Shop{ID: id, ReplyLanguage: rl}, nil
 }
 
+// SetReplyLanguage saves the shop's reply-language setting.
+func (s *Store) SetReplyLanguage(ctx context.Context, id string, rl model.ReplyLanguage) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE shops SET reply_language = ? WHERE id = ?`, string(rl), id); err != nil {
+		return fmt.Errorf("set reply language: %w", err)
+	}
+	return nil
+}
+
 // DeleteIdleShops removes shops not used since before, with all their data.
 func (s *Store) DeleteIdleShops(ctx context.Context, before time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM shops WHERE last_seen_at < ?`, before.Unix())

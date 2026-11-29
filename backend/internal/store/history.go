@@ -15,12 +15,19 @@ type Sale struct {
 	On        model.Date
 }
 
+// isUndone is true for a movement an undo has reversed. The table alias is m.
+const (
+	isUndone  = `EXISTS (SELECT 1 FROM movements u WHERE u.undo_of = m.id)`
+	notUndone = `NOT ` + isUndone
+)
+
 // SalesSince returns daily sales totals per product from since to today.
+// Undone sales don't count.
 func (s *Store) SalesSince(ctx context.Context, shopID string, since model.Date) ([]Sale, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT product_id, -SUM(delta), happened_on FROM movements
-		 WHERE shop_id = ? AND kind = ? AND happened_on >= ?
-		 GROUP BY product_id, happened_on`,
+		`SELECT m.product_id, -SUM(m.delta), m.happened_on FROM movements m
+		 WHERE m.shop_id = ? AND m.kind = ? AND m.happened_on >= ? AND `+notUndone+`
+		 GROUP BY m.product_id, m.happened_on`,
 		shopID, string(model.MoveSale), string(since))
 	if err != nil {
 		return nil, fmt.Errorf("sales since: %w", err)
@@ -51,15 +58,19 @@ type Movement struct {
 	CostPaise   int64
 	Role        model.Role
 	CreatedAt   time.Time
+	PendingID   int64 // the confirmed change it came from; 0 for edits
+	Undone      bool  // reversed by Undo; kept on the list, left out of totals
 }
 
 // MovementsOn returns the movements that happened on day, newest first.
+// Undo rows themselves are left out; the movements they reverse are marked Undone.
 func (s *Store) MovementsOn(ctx context.Context, shopID string, day model.Date) ([]Movement, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT m.id, m.product_id, p.name, p.unit, m.kind, m.delta, m.price_paise, m.cost_paise, m.role, m.created_at
+		`SELECT m.id, m.product_id, p.name, p.unit, m.kind, m.delta, m.price_paise, m.cost_paise, m.role,
+		        m.created_at, COALESCE(m.pending_id, 0), `+isUndone+`
 		 FROM movements m JOIN products p ON p.id = m.product_id
-		 WHERE m.shop_id = ? AND m.happened_on = ?
-		 ORDER BY m.created_at DESC, m.id DESC`, shopID, string(day))
+		 WHERE m.shop_id = ? AND m.happened_on = ? AND m.kind != ?
+		 ORDER BY m.created_at DESC, m.id DESC`, shopID, string(day), string(model.MoveUndo))
 	if err != nil {
 		return nil, fmt.Errorf("movements on: %w", err)
 	}
@@ -70,7 +81,7 @@ func (s *Store) MovementsOn(ctx context.Context, shopID string, day model.Date) 
 		var unit, kind, role string
 		var created int64
 		if err := rows.Scan(&m.ID, &m.ProductID, &m.ProductName, &unit, &kind, &m.Delta,
-			&m.PricePaise, &m.CostPaise, &role, &created); err != nil {
+			&m.PricePaise, &m.CostPaise, &role, &created, &m.PendingID, &m.Undone); err != nil {
 			return nil, err
 		}
 		if m.Unit, err = model.ParseUnit(unit); err != nil {

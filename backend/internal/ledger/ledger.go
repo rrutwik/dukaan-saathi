@@ -238,6 +238,49 @@ func Apply(products map[int64]Product, steps []Step, today model.Date) (Result, 
 	return res, nil
 }
 
+// Recount sets a product's stock to a counted total and returns the new
+// state with one effect per batch changed (all with Step 0). A shortage is
+// most likely unrecorded sales, so it is taken in sell order, then from
+// expired stock. A surplus is most likely an unrecorded delivery, so it
+// goes to the newest sellable batch, or a new batch at the product's MRP
+// and cost when there is none.
+func Recount(p Product, counted int64, today model.Date) (Product, []Effect) {
+	p.Batches = slices.Clone(p.Batches)
+	diff := counted - p.Stock()
+	var effects []Effect
+	effect := func(b Batch, delta int64) Effect {
+		return Effect{
+			ProductID: p.ID, BatchID: b.ID, Delta: delta,
+			CostPaise: b.CostPaise, MRPPaise: b.MRPPaise, ExpiresOn: b.ExpiresOn,
+		}
+	}
+	switch {
+	case diff < 0:
+		order := append(SellOrder(p.Batches, today), expiredOrder(p.Batches, today)...)
+		for _, u := range take(p.Batches, order, -diff) {
+			p.Batches[u.index].Qty -= u.qty
+			effects = append(effects, effect(p.Batches[u.index], -u.qty))
+		}
+	case diff > 0:
+		order := SellOrder(p.Batches, today)
+		idx := -1
+		for _, i := range order {
+			if idx < 0 || p.Batches[i].ReceivedAt.After(p.Batches[idx].ReceivedAt) {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			p.Batches = append(p.Batches, Batch{
+				ID: NewBatchID(0), MRPPaise: p.MRPPaise, CostPaise: p.CostPaise, ReceivedAt: today.Time(),
+			})
+			idx = len(p.Batches) - 1
+		}
+		p.Batches[idx].Qty += diff
+		effects = append(effects, effect(p.Batches[idx], diff))
+	}
+	return p, effects
+}
+
 // SellOrder returns indexes of sellable batches in the order they should
 // be sold: first expiry first (FEFO), batches without expiry last, then
 // the oldest delivery, then the lower MRP (old-MRP stock goes first).
@@ -254,6 +297,11 @@ func SellOrder(batches []Batch, today model.Date) []int {
 
 // DiscardOrder returns expired batches first, then the sell order.
 func DiscardOrder(batches []Batch, today model.Date) []int {
+	return append(expiredOrder(batches, today), SellOrder(batches, today)...)
+}
+
+// expiredOrder returns indexes of expired batches, oldest expiry first.
+func expiredOrder(batches []Batch, today model.Date) []int {
 	var expired []int
 	for i, b := range batches {
 		if b.Qty > 0 && b.Expired(today) {
@@ -261,7 +309,7 @@ func DiscardOrder(batches []Batch, today model.Date) []int {
 		}
 	}
 	slices.SortStableFunc(expired, func(a, b int) int { return compareFEFO(batches[a], batches[b]) })
-	return append(expired, SellOrder(batches, today)...)
+	return expired
 }
 
 func compareFEFO(a, b Batch) int {

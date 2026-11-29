@@ -17,10 +17,11 @@ type Product struct {
 	Name       string
 	NameHi     string // Devanagari name for speech; may be empty
 	Unit       model.Unit
-	MRPPaise   int64 // current MRP per display unit
-	CostPaise  int64 // usual cost per display unit
-	LowStockAt int64 // base units
-	SupplierID int64 // 0 when none
+	MRPPaise   int64      // current MRP per display unit
+	CostPaise  int64      // usual cost per display unit
+	LowStockAt int64      // base units
+	SupplierID int64      // 0 when none
+	CountedOn  model.Date // last weekly recount; "" for never
 	Aliases    []string
 	Batches    []ledger.Batch // qty > 0 only
 }
@@ -53,14 +54,16 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-const productColumns = `id, name, name_hi, unit, mrp_paise, cost_paise, low_stock_at, COALESCE(supplier_id, 0)`
+const productColumns = `id, name, name_hi, unit, mrp_paise, cost_paise, low_stock_at, COALESCE(supplier_id, 0), counted_on`
 
 func scanProduct(row interface{ Scan(...any) error }) (Product, error) {
 	var p Product
-	var unit string
-	if err := row.Scan(&p.ID, &p.Name, &p.NameHi, &unit, &p.MRPPaise, &p.CostPaise, &p.LowStockAt, &p.SupplierID); err != nil {
+	var unit, counted string
+	if err := row.Scan(&p.ID, &p.Name, &p.NameHi, &unit, &p.MRPPaise, &p.CostPaise, &p.LowStockAt,
+		&p.SupplierID, &counted); err != nil {
 		return Product{}, err
 	}
+	p.CountedOn = model.Date(counted)
 	u, err := model.ParseUnit(unit)
 	if err != nil {
 		return Product{}, err
@@ -303,19 +306,25 @@ type movement struct {
 	transcript string
 	on         model.Date
 	at         time.Time
+	pendingID  int64 // the confirmed change it came from; 0 = none
+	undoOf     int64 // the movement an undo reverses; 0 = none
+}
+
+// nullID stores 0 as NULL.
+func nullID(id int64) any {
+	if id > 0 {
+		return id
+	}
+	return nil
 }
 
 func insertMovement(ctx context.Context, tx *sql.Tx, m movement) error {
-	var batch any
-	if m.batchID > 0 {
-		batch = m.batchID
-	}
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO movements (shop_id, product_id, batch_id, kind, delta, price_paise, cost_paise,
-		                        role, transcript, happened_on, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.shopID, m.productID, batch, string(m.kind), m.delta, m.pricePaise, m.costPaise,
-		string(m.role), m.transcript, string(m.on), m.at.Unix())
+		                        role, transcript, happened_on, created_at, pending_id, undo_of)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.shopID, m.productID, nullID(m.batchID), string(m.kind), m.delta, m.pricePaise, m.costPaise,
+		string(m.role), m.transcript, string(m.on), m.at.Unix(), nullID(m.pendingID), nullID(m.undoOf))
 	if err != nil {
 		return fmt.Errorf("insert movement: %w", err)
 	}

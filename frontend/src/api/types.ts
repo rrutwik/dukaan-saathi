@@ -30,6 +30,23 @@ export interface Reply {
   notes?: string[];
   retry?: boolean;
   retry_after_sec?: number;
+  unsure?: boolean; // "Did you say …?": not clearly understood, nothing saved yet
+  checks?: NumberCheck[]; // numbers with a sound-alike, shown large
+  undo_sec?: number; // the change just saved can be undone this long
+}
+
+/** A number that sounds like another one: pandrah 15 / pachaas 50. */
+export interface NumberCheck {
+  product: string;
+  said: string;
+  not: string;
+}
+
+export interface Nickname {
+  id: number;
+  product_id: number;
+  product: string;
+  alias: string;
 }
 
 export interface Session {
@@ -109,6 +126,8 @@ export interface Movement {
   qty: number; // display units, signed
   price_paise?: number; // sale price; a delivery's cost is sent to the owner only
   role: Role;
+  undone?: boolean; // reversed by Undo; left out of the totals
+  undo_id?: number; // set while this role can still undo it
 }
 
 export interface Today {

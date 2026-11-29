@@ -4,7 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Steps 1 and 1b (batches, expiry, multi-step commands, explained suggestions, Today tab, Owner/Helper roles) are built and were tested by the owner. Step 2 (mic and spoken replies) was written on 2026-11-29 and is waiting for the owner to test it with a Sarvam key. Step 3 is not started. The full plan is in `/Users/rutwik/.claude/plans/distributed-dancing-chipmunk.md`.
+Steps 1 and 1b (batches, expiry, multi-step commands, explained suggestions, Today tab, Owner/Helper roles) are built and were tested by the owner. Step 2 (mic and spoken replies with Sarvam) is built and was tested by the owner on 2026-11-29. Step 3 was written on 2026-11-29 and is waiting for the owner to test it. It covers:
+- the "Did you say …?" card and look-alike numbers;
+- Undo, Settings and the weekly count;
+- follow-ups that use the previous exchange;
+- the "ack" action, and the guard against a cost above the MRP;
+- a responsive redesign of the frontend for phone, tablet and laptop. The full plan is in `/Users/rutwik/.claude/plans/distributed-dancing-chipmunk.md`.
 
 ## Decisions
 
@@ -53,12 +58,27 @@ The LLM never writes stock directly. It returns a structured intent (action, pro
 
 ## Screens and UI
 
-- **Home:** mic, last 5 replies, Owner/Helper switch, and a bell in the header whose badge counts what needs attention (low, expiring, to order, not selling; red when urgent). The bell opens the full list with reasons. Home itself stays a clean chat: a confirm card shows its Yes/No result in the same card, and each fact appears once.
-- **Inventory:** search, edit.
-- **Today:** sales, stock received.
-- **Settings:** languages, nicknames.
+- **Home:**
+  - a chat of the last 5 exchanges, kept in memory across tabs;
+  - the text box and a turmeric-yellow hold-to-talk mic;
+  - the Owner/Helper switch;
+  - a bell whose badge counts what needs attention (low, expiring, to order, not selling; red when urgent), opening the full list with reasons. On wide screens (`xl`) the list is always shown beside the chat.
+  - A confirm card shows its Yes/No result, then Undo, in the same card. Each fact appears once.
+- **Inventory:** search, a grid of product cards with batches, owner edits, and a weekly-count banner leading to `/inventory/count`.
+- **Today:** money in, profit or loss, and the day's changes, with Undo for 10 minutes. Undone rows are struck through.
+- **Settings:** reply language, nicknames (owner only), and voice status.
 
 Text at least 18px, buttons at least 56px tall, high contrast, usable with one hand.
+
+**Visual system** (`index.css`):
+- Each colour has one job: green `brand` is Owner, indigo `helper` is Helper, turmeric `mic` is only the mic, red is only problems, and amber `confirm`/`warn` is "check this".
+- Mukta is the text font (Latin and Devanagari). Baloo 2 (`font-display`, and `.num` for numbers that are compared) is for headings and big numbers. Both load from Google Fonts, with system fonts as a fallback.
+- A reply's kind shows as a coloured left edge, not a full coloured border.
+- Labels are never in all caps.
+- Layout:
+  - **Phone and tablet:** a mode-coloured header and bottom tabs.
+  - **From `lg`:** a mode-coloured sidebar instead.
+  - Content is centred with a max width per page.
 
 ## Build order
 
@@ -109,8 +129,33 @@ There are no tests. Don't add any unless the owner asks.
    - converts quantities to base units;
    - answers question steps from the store plus `internal/insight`;
    - collects change steps (sale, received, discard) into `ledger.Step`s, previews them with `ledger.Apply`, writes one `pending` row holding the steps, and returns one `confirm` reply (answers first, then the changes);
-   - anything said but not used goes in `Reply.Notes`, so nothing is dropped silently.
+   - anything said but not used goes in `Reply.Notes`, so nothing is dropped silently;
+   - low confidence (below 0.7) still builds the pending change, but the card asks "Kya aapne '…' kaha?" (`Reply.Unsure`) and nothing changes until Yes;
+   - look-alike quantities (13–19 and 30–90, `command/numbers.go`) add `Reply.Checks`. These are shown large ("15, not 50") and also spoken with number words;
+   - a delivery whose cost is above its MRP or rate is refused with "was that the total?". This happens when a total price was taken as the price per unit, which made every sale show as a loss;
+   - the `ack` action ("theek hai", "maine order kar diya") gets a short reply and never repeats the last answer. Ordering from a supplier is not a delivery.
+   - **Follow-ups:** the client sends the previous exchange (`earlier: {said, reply}`, or the `earlier_said` and `earlier_reply` form fields for voice) when it is under 10 minutes old. `intent` puts it in the user message as "Earlier:" and "Assistant:" before "Command:", each side clipped to 240 runes. `heard_roman` is stripped of the date line and the "Command:" label.
 4. `POST /api/pending/{id}/confirm` replays the steps with `ledger.Apply` on freshly loaded stock and saves batches and `movements` in one transaction. If stock changed in between and a step no longer fits, nothing is applied. A confirmed row is kept for 24 hours (`confirmed_at`), so a retried Yes after a lost reply answers "already saved" and is never applied twice. The client only ever sends a pending id, never stock numbers.
+
+**Undo** (`POST /api/pending/{id}/undo`, `store.UndoWindow` = 10 minutes):
+- Each movement stores the `pending_id` it came from. The pending row stores the product MRP and cost a delivery replaced (`defaults`).
+- Undo reverses every movement of the change with an `undo` movement (`undo_of`), and puts MRP and cost back only if nothing changed them since. All or nothing.
+- Undo is refused when:
+  - the window has passed;
+  - the change was already undone;
+  - stock it added has been used since (`StockUsedError`);
+  - the role couldn't have made the change (a helper undoing a delivery).
+- Undone movements stay on Today, marked, and are left out of totals and of sales speed (`isUndone` in `store/history.go`).
+
+**Weekly count** (`GET /api/recount`, `POST /api/products/{id}/count`, owner only):
+- Up to 8 fast sellers not counted in 7 days (`products.counted_on`) are listed.
+- `ledger.Recount` sets the counted total. A shortage is taken in sell order, then from expired stock (likely unrecorded sales). A surplus goes to the newest sellable batch, or a new batch at the product defaults.
+- Each difference is logged as an `edit` movement.
+
+**Nicknames** (`/api/nicknames`, owner only to add or remove):
+- They are `aliases` rows with source `owner`.
+- A nickname that `match.Find` already resolves is refused with the product it means, so commands never become ambiguous silently.
+- The reply language (`PATCH /api/settings`) can be changed by either role.
 
 **Voice** (`POST /api/voice`, `POST /api/speak`):
 - `internal/speech` has the providers behind two interfaces, `Transcriber` and `Speaker`. Sarvam does STT (`saaras:v4`, mode `codemix`, with product names as `keyterms`) and TTS (`bulbul:v4-flash`, mp3). `speech.Chain` falls back from Sarvam STT to Groq Whisper when Sarvam is missing or busy. Provider errors map to `ErrKeyNotSet`, `ErrBadKey`, `ErrBusy` (with retry-after) and `ErrNothingHeard`, and each has a reply template.
@@ -134,13 +179,21 @@ Loose goods (kg, L) have one shop rate instead of a printed MRP. Dates use a fix
 
 **Seed data.** `internal/store/seed.go`, with dates relative to the shop's creation day and 28 days of generated past sales. The demo lines depend on it: Sugar is 25 kg, Parle-G is 48 packets, and 5 items start low. Maggi has only old-MRP (₹14) stock, Lays has an expired batch, Bread needs a discount, Butter can be returned, and Harpic and Candles are dead stock.
 
-**Role.** The frontend sends `X-Role: owner|helper`, and a missing header means helper. Only the owner may `PATCH /api/products/{id}` and `PATCH /api/batches/{id}`. `command` refuses a helper's delivery or priced sale before any pending row exists. This is a mode switch, not security.
+**Role.** The frontend sends `X-Role: owner|helper`, and a missing header means helper. Only the owner may edit products and batches, count stock, and add or remove nicknames. `command` refuses a helper's delivery or priced sale before any pending row exists. This is a mode switch, not security.
 
 **Frontend.** In `frontend/src`:
 - `api/` has the typed client, the TanStack Query hooks, and `types.ts`, which mirrors the Go JSON.
 - `components/MicButton.tsx` is hold-to-talk (pointer or Space/Enter held), from 0.6 s up to 15 s. It stops any reply being spoken before recording. `voice/recorder.ts` wraps MediaRecorder and checks support (https, getUserMedia). `voice/player.ts` plays the server's mp3, falls back to `speechSynthesis`, and unlocks iOS audio with a silent WAV on the first press. Spoken commands get spoken replies, and every reply card has a speaker button.
-- `components/Attention.tsx` is the header bell and its full-screen list (a modal `<dialog>`).
-- `pages/` has Home (text box, last 5 reply cards, Yes/No resolved in place, retry), Inventory (search, batches with expiry badges, owner edits of product defaults and batches) and Today (money in, profit, losses, movements with who made them).
+- `components/Attention.tsx` has the bell with its side sheet (a modal `<dialog>`) and `AttentionPanel`, the always-visible list on wide screens.
+- `chat.ts` holds the Home chat outside React state, so switching tabs keeps it (and its Undo). It is memory only.
+- `components/ReplyCard.tsx` shows one exchange: the unsure header, number checks, items, notes, then Yes/No → saved → Undo in place.
+- `pages/`:
+  - Home: the chat, and the attention panel on `xl`;
+  - Inventory: a grid of product cards and the count banner;
+  - Count: the weekly shelf count;
+  - Today: totals and changes, with Undo;
+  - Settings.
+- `vite.config.ts` proxies `/api` to `API_URL`, defaulting to http://localhost:8080.
 - UI labels are in `strings.ts` and are written in plain English. The roles are "Owner" and "Helper". Hinglish appears only in replies to Hinglish commands and in the example commands. The owner asked for this explicitly, so don't put Hindi words into labels.
 - `1rem` is 18px (`index.css`), so `min-h-14` buttons are 63px.
 - `App` waits for `/api/session` before rendering pages, so the shop cookie exists before parallel requests.

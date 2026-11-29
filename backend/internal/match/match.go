@@ -61,6 +61,9 @@ func Find(entries []Entry, query string) []int64 {
 	return ids
 }
 
+// Clean is how a nickname is stored: lowercase words with single spaces.
+func Clean(s string) string { return strings.Join(strings.Fields(normalise(s)), " ") }
+
 // Search returns ids of entries matching query for the Inventory screen,
 // best matches first. An empty query returns every entry in order.
 func Search(entries []Entry, query string) []int64 {

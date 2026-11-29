@@ -267,12 +267,18 @@ type Day struct {
 	Received     int   // delivery entries
 	Discarded    int   // discard entries
 	LossPaise    int64 // discarded stock at cost
+	// BelowCost names the products sold for less than their cost today,
+	// often a delivery saved with the total price as the cost per unit.
+	BelowCost []string
 }
 
 // Summarize totals one day's movements.
 func Summarize(ms []store.Movement) Day {
 	var d Day
 	for _, m := range ms {
+		if m.Undone {
+			continue
+		}
 		switch m.Kind {
 		case model.MoveSale:
 			qty := -m.Delta
@@ -280,6 +286,9 @@ func Summarize(ms []store.Movement) Day {
 			d.Sales++
 			d.RevenuePaise += revenue
 			d.ProfitPaise += revenue - model.Money(qty, m.CostPaise, m.Unit)
+			if m.PricePaise < m.CostPaise && !slices.Contains(d.BelowCost, m.ProductName) {
+				d.BelowCost = append(d.BelowCost, m.ProductName)
+			}
 		case model.MoveReceived:
 			d.Received++
 		case model.MoveDiscard:

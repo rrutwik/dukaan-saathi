@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -32,7 +33,28 @@ const (
 	reasoningEffort = "low"
 	// maxRetryAfter caps the wait shown to the user from a Retry-After header.
 	maxRetryAfter = time.Minute
+	// maxEarlierRunes caps each side of the previous exchange sent as
+	// context; Groq's free tier counts every token.
+	maxEarlierRunes = 240
 )
+
+// userMessage is the date, the previous exchange when there is one, and the command.
+func userMessage(text string, c Context) string {
+	s := fmt.Sprintf("Today is %s (%s).\n", c.Today, c.Today.Time().Weekday())
+	if e := c.Earlier; e != nil {
+		s += fmt.Sprintf("Earlier: %s\nAssistant: %s\n", clip(e.Said, maxEarlierRunes), clip(e.Reply, maxEarlierRunes))
+	}
+	return s + "Command: " + text
+}
+
+// clip shortens s to at most n runes.
+func clip(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:n]) + "…"
+}
 
 // ChatParser calls any OpenAI-compatible chat completions API (Groq by
 // default) with a strict JSON schema.
@@ -117,8 +139,9 @@ type rawIntent struct {
 }
 
 // Parse sends text to the model and validates the result.
-func (p *ChatParser) Parse(ctx context.Context, text string, today model.Date) (Intent, error) {
-	user := fmt.Sprintf("Today is %s (%s).\n%s", today, today.Time().Weekday(), text)
+func (p *ChatParser) Parse(ctx context.Context, text string, c Context) (Intent, error) {
+	today := c.Today
+	user := userMessage(text, c)
 	body, err := json.Marshal(chatRequest{
 		Model: p.model,
 		Messages: []chatMessage{
@@ -191,13 +214,18 @@ func retryAfter(header string) time.Duration {
 	return min(time.Duration(secs)*time.Second, maxRetryAfter)
 }
 
+// datePrefix is the "Today is 2026-11-29 (Sunday)." line and "Command:"
+// label Parse adds. The model sometimes copies them into heard_roman; they
+// aren't what was said.
+var datePrefix = regexp.MustCompile(`(?i)^\s*(today is \d{4}-\d{2}-\d{2}( \(\w+\))?\.?\s*)?(command:\s*)?`)
+
 // validate converts the model's strings into typed values once, here.
 // Anything unexpected lowers to unknown or zero, and dates that can't be
 // used are flagged so the reply can say so.
 func validate(raw rawIntent, today model.Date) Intent {
 	in := Intent{
 		Spoken:     SpokenHinglish,
-		HeardRoman: strings.TrimSpace(raw.HeardRoman),
+		HeardRoman: strings.TrimSpace(datePrefix.ReplaceAllString(raw.HeardRoman, "")),
 		Confidence: min(max(raw.Confidence, 0), 1),
 	}
 	for _, s := range Spokens {

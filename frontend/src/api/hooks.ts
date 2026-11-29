@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRole } from "../role";
 import { api } from "./client";
-import type { BatchUpdate, ProductUpdate, Role } from "./types";
+import type { BatchUpdate, ProductUpdate, ReplyLanguage, Role } from "./types";
 
 export const keys = {
   session: ["session"] as const,
@@ -12,6 +12,8 @@ export const keys = {
   allInsights: ["insights"] as const,
   today: (role: Role) => ["today", role] as const,
   allToday: ["today"] as const,
+  nicknames: ["nicknames"] as const,
+  recount: ["recount"] as const,
 };
 
 export function useSession() {
@@ -36,6 +38,14 @@ export function useToday() {
   return useQuery({ queryKey: keys.today(role), queryFn: api.today });
 }
 
+export function useNicknames() {
+  return useQuery({ queryKey: keys.nicknames, queryFn: api.nicknames });
+}
+
+export function useRecount() {
+  return useQuery({ queryKey: keys.recount, queryFn: api.recount });
+}
+
 /** Refreshes everything that shows stock after a change. */
 export function useStockChanged() {
   const qc = useQueryClient();
@@ -44,6 +54,7 @@ export function useStockChanged() {
     qc.invalidateQueries({ queryKey: keys.session });
     qc.invalidateQueries({ queryKey: keys.allInsights });
     qc.invalidateQueries({ queryKey: keys.allToday });
+    qc.invalidateQueries({ queryKey: keys.recount });
   };
 }
 
@@ -60,5 +71,48 @@ export function useUpdateBatch() {
   return useMutation({
     mutationFn: ({ id, update }: { id: number; update: BatchUpdate }) => api.updateBatch(id, update),
     onSuccess: stockChanged,
+  });
+}
+
+export function useCount() {
+  const stockChanged = useStockChanged();
+  return useMutation({
+    mutationFn: ({ id, qty }: { id: number; qty: number }) => api.count(id, qty),
+    onSuccess: stockChanged,
+  });
+}
+
+export function useUndo() {
+  const stockChanged = useStockChanged();
+  return useMutation({ mutationFn: (pendingId: number) => api.undo(pendingId), onSuccess: stockChanged });
+}
+
+export function useSetReplyLanguage() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (rl: ReplyLanguage) => api.setReplyLanguage(rl),
+    onSuccess: (session) => qc.setQueryData(keys.session, session),
+  });
+}
+
+export function useAddNickname() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ productId, alias }: { productId: number; alias: string }) => api.addNickname(productId, alias),
+    onSuccess: (list) => {
+      qc.setQueryData(keys.nicknames, list);
+      qc.invalidateQueries({ queryKey: keys.allProducts });
+    },
+  });
+}
+
+export function useDeleteNickname() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => api.deleteNickname(id),
+    onSuccess: (list) => {
+      qc.setQueryData(keys.nicknames, list);
+      qc.invalidateQueries({ queryKey: keys.allProducts });
+    },
   });
 }

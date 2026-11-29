@@ -102,20 +102,26 @@ func (s *Store) ConfirmPending(ctx context.Context, shopID string, id int64, now
 			if err := insertMovement(ctx, tx, movement{
 				shopID: shopID, productID: e.ProductID, batchID: realID[e.BatchID], kind: step.Kind,
 				delta: e.Delta, pricePaise: e.PricePaise, costPaise: e.CostPaise,
-				role: p.Role, transcript: p.Transcript, on: step.On, at: now,
+				role: p.Role, transcript: p.Transcript, on: step.On, at: now, pendingID: id,
 			}); err != nil {
 				return err
 			}
 		}
 
 		out.Products = map[int64]Product{}
+		defaults := map[int64]defaultsChange{}
 		for _, step := range p.Steps {
 			after := res.Products[step.ProductID]
-			if after.MRPPaise != state[step.ProductID].MRPPaise || after.CostPaise != state[step.ProductID].CostPaise {
+			before := state[step.ProductID]
+			if after.MRPPaise != before.MRPPaise || after.CostPaise != before.CostPaise {
 				if _, err := tx.ExecContext(ctx,
 					`UPDATE products SET mrp_paise = ?, cost_paise = ? WHERE shop_id = ? AND id = ?`,
 					after.MRPPaise, after.CostPaise, shopID, step.ProductID); err != nil {
 					return err
+				}
+				defaults[step.ProductID] = defaultsChange{
+					MRPBefore: before.MRPPaise, CostBefore: before.CostPaise,
+					MRPAfter: after.MRPPaise, CostAfter: after.CostPaise,
 				}
 			}
 			prod := byID[step.ProductID]
@@ -129,7 +135,12 @@ func (s *Store) ConfirmPending(ctx context.Context, shopID string, id int64, now
 			}
 			out.Products[step.ProductID] = prod
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE pending SET confirmed_at = ? WHERE id = ?`, now.Unix(), id)
+		defaultsJSON, err := json.Marshal(defaults)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE pending SET confirmed_at = ?, defaults = ? WHERE id = ?`,
+			now.Unix(), string(defaultsJSON), id)
 		return err
 	})
 	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrAlreadyConfirmed) {
@@ -213,20 +224,33 @@ func (s *Store) DeleteExpiredPending(ctx context.Context, now time.Time) (int64,
 
 // pendingRow is the bookkeeping of a pending row, beside its content.
 type pendingRow struct {
-	expiresAt int64
-	confirmed bool
+	expiresAt   int64
+	confirmed   bool
+	confirmedAt time.Time
+	undone      bool
+	defaults    map[int64]defaultsChange
+}
+
+// defaultsChange is a product's MRP and cost before and after a delivery
+// changed them, so Undo can put them back.
+type defaultsChange struct {
+	MRPBefore  int64 `json:"mrp_before"`
+	CostBefore int64 `json:"cost_before"`
+	MRPAfter   int64 `json:"mrp_after"`
+	CostAfter  int64 `json:"cost_after"`
 }
 
 func loadPending(ctx context.Context, tx *sql.Tx, shopID string, id int64) (Pending, pendingRow, error) {
 	var (
-		role, lang, steps string
-		p                 Pending
-		row               pendingRow
-		confirmedAt       sql.NullInt64
+		role, lang, steps, defaults string
+		p                           Pending
+		row                         pendingRow
+		confirmedAt, undoneAt       sql.NullInt64
 	)
 	err := tx.QueryRowContext(ctx,
-		`SELECT role, transcript, lang, steps, expires_at, confirmed_at FROM pending WHERE shop_id = ? AND id = ?`,
-		shopID, id).Scan(&role, &p.Transcript, &lang, &steps, &row.expiresAt, &confirmedAt)
+		`SELECT role, transcript, lang, steps, expires_at, confirmed_at, undone_at, defaults
+		 FROM pending WHERE shop_id = ? AND id = ?`,
+		shopID, id).Scan(&role, &p.Transcript, &lang, &steps, &row.expiresAt, &confirmedAt, &undoneAt, &defaults)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Pending{}, row, ErrNotFound
 	}
@@ -234,6 +258,11 @@ func loadPending(ctx context.Context, tx *sql.Tx, shopID string, id int64) (Pend
 		return Pending{}, row, fmt.Errorf("load pending: %w", err)
 	}
 	row.confirmed = confirmedAt.Valid
+	row.confirmedAt = time.Unix(confirmedAt.Int64, 0)
+	row.undone = undoneAt.Valid
+	if err := json.Unmarshal([]byte(defaults), &row.defaults); err != nil {
+		return Pending{}, row, fmt.Errorf("decode pending defaults: %w", err)
+	}
 	if p.Role, err = model.ParseRole(role); err != nil {
 		return Pending{}, row, err
 	}

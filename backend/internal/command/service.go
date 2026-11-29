@@ -4,11 +4,13 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -55,8 +57,10 @@ type Service struct {
 // New builds a Service.
 func New(d Deps) *Service { return &Service{Deps: d} }
 
-// Run handles one typed command.
-func (s *Service) Run(ctx context.Context, shopID string, role model.Role, text string) (Reply, error) {
+// Run handles one typed command. earlier is the previous exchange, for
+// follow-ups; nil when there is none.
+func (s *Service) Run(ctx context.Context, shopID string, role model.Role, text string,
+	earlier *intent.Exchange) (Reply, error) {
 	sh, err := s.Store.GetShop(ctx, shopID)
 	if err != nil {
 		return Reply{}, err
@@ -73,7 +77,7 @@ func (s *Service) Run(ctx context.Context, shopID string, role model.Role, text 
 		return r, err
 	}
 	today := model.Today(now)
-	in, err := s.Parser.Parse(ctx, text, today)
+	in, err := s.Parser.Parse(ctx, text, intent.Context{Today: today, Earlier: earlier})
 	if err != nil {
 		return s.parseFailed(err, w), nil
 	}
@@ -88,7 +92,8 @@ type VoiceReply struct {
 
 // RunVoice handles one recorded command: speech-to-text, then the same
 // rules as a typed command.
-func (s *Service) RunVoice(ctx context.Context, shopID string, role model.Role, a speech.Audio) (VoiceReply, error) {
+func (s *Service) RunVoice(ctx context.Context, shopID string, role model.Role, a speech.Audio,
+	earlier *intent.Exchange) (VoiceReply, error) {
 	sh, err := s.Store.GetShop(ctx, shopID)
 	if err != nil {
 		return VoiceReply{}, err
@@ -113,7 +118,7 @@ func (s *Service) RunVoice(ctx context.Context, shopID string, role model.Role, 
 		return VoiceReply{}, err
 	}
 	today := model.Today(now)
-	transcript, in, err := s.Voice.ParseVoice(ctx, a, hints(products), today)
+	transcript, in, err := s.Voice.ParseVoice(ctx, a, hints(products), intent.Context{Today: today, Earlier: earlier})
 	if err != nil {
 		return VoiceReply{Transcript: transcript, Reply: s.voiceFailed(err, w)}, nil
 	}
@@ -249,6 +254,7 @@ func (s *Service) Confirm(ctx context.Context, shopID string, id int64) (Reply, 
 	}
 	r := w.reply(ReplyAnswer, tDone(done))
 	r.Items = items
+	r.UndoSec = int(store.UndoWindow.Seconds())
 	return r, nil
 }
 
@@ -356,24 +362,36 @@ type turn struct {
 	items   []Item
 	notes   []string
 	steps   []ledger.Step
+	checks  []Check // look-alike numbers in the changes
+	unsure  bool    // low confidence: the card asks "Did you say …?"
+	heard   string  // the command in Roman letters, for that question
 }
 
 func (t *turn) handle(ctx context.Context, in intent.Intent) (Reply, error) {
 	var steps []intent.Step
-	unknown := false
+	unknown, ack := false, false
 	for _, st := range in.Steps {
-		if st.Action == intent.ActionUnknown {
+		switch st.Action {
+		case intent.ActionUnknown:
 			unknown = true
-			continue
+		case intent.ActionAck:
+			ack = true
+		default:
+			steps = append(steps, st)
 		}
-		steps = append(steps, st)
 	}
 	if len(steps) == 0 {
+		if ack && !unknown {
+			// "Theek hai, sab mangwa liya": nothing to do, and never a repeat
+			// of the last answer.
+			return t.w.reply(ReplyAnswer, tAck(t.role)), nil
+		}
 		return t.w.reply(ReplyClarify, tNotUnderstood()), nil
 	}
-	if in.HasChanges() && in.Confidence < confidenceThreshold {
-		return t.w.reply(ReplyClarify, tUnsure()), nil
-	}
+	// Unsure: nothing changes on its own; the card asks "Did you say …?"
+	// with what would change, and only Yes saves it.
+	t.unsure = in.HasChanges() && in.Confidence < confidenceThreshold
+	t.heard = cmp.Or(in.HeardRoman, t.text)
 
 	products, err := t.s.Store.ListProducts(ctx, t.shopID)
 	if err != nil {
@@ -606,12 +624,22 @@ func (t *turn) change(st intent.Step) *Reply {
 			return t.clarify(problemText(problem, p))
 		}
 		step.Qty = qty
+		if other, ok := lookAlike(st.Quantity); ok {
+			t.checks = append(t.checks, Check{
+				Product: p.Name, Said: strconv.Itoa(int(st.Quantity)), Not: strconv.Itoa(other),
+			})
+		}
 	}
 
 	switch kind {
 	case model.MoveReceived:
 		step.MRPPaise = rupeesToPaise(st.MRPRupees)
 		step.CostPaise = rupeesToPaise(st.CostRupees)
+		// A cost above the MRP or rate is almost always a total price taken
+		// as the price per unit, which would show every sale as a loss.
+		if mrp := cmp.Or(step.MRPPaise, p.MRPPaise); step.CostPaise > mrp {
+			return t.clarify(tCostAboveMRP(p, step.CostPaise, mrp))
+		}
 		switch {
 		case st.BadExpiry:
 			t.note(nBadExpiry())
@@ -680,9 +708,17 @@ func (t *turn) finish(ctx context.Context) (Reply, error) {
 	}
 
 	groups := groupByProduct(changes)
-	r := t.w.reply(ReplyConfirm, each(append(t.answers, tConfirm(groups, t.today)), " "))
+	heard := ""
+	if t.unsure {
+		heard = t.heard
+	}
+	r := t.w.reply(ReplyConfirm, each(append(t.answers, tConfirm(groups, t.today, heard)), " "))
 	r.PendingID = id
 	r.Items, r.Notes = t.items, t.notes
+	r.Unsure, r.Checks = t.unsure, t.checks
+	if len(t.checks) > 0 {
+		t.w.addSpeech(&r, tChecks(t.checks))
+	}
 	f := t.w.displayForm()
 	for _, g := range groups {
 		u := g.product.Unit

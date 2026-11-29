@@ -3,7 +3,6 @@ package intent
 import (
 	"context"
 
-	"hackos/internal/model"
 	"hackos/internal/speech"
 )
 
@@ -15,7 +14,7 @@ import (
 // transcript is returned whenever something was heard, even if parsing
 // then failed, so the user can see what was understood.
 type VoiceParser interface {
-	ParseVoice(ctx context.Context, a speech.Audio, hints []string, today model.Date) (transcript string, in Intent, err error)
+	ParseVoice(ctx context.Context, a speech.Audio, hints []string, c Context) (transcript string, in Intent, err error)
 }
 
 // Pipeline is speech-to-text, then the text Parser. Errors from the first
@@ -27,12 +26,11 @@ type Pipeline struct {
 }
 
 // ParseVoice implements VoiceParser.
-func (p Pipeline) ParseVoice(ctx context.Context, a speech.Audio, hints []string,
-	today model.Date) (string, Intent, error) {
+func (p Pipeline) ParseVoice(ctx context.Context, a speech.Audio, hints []string, c Context) (string, Intent, error) {
 	transcript, err := p.STT.Transcribe(ctx, a, hints)
 	if err != nil {
 		return "", Intent{}, err
 	}
-	in, err := p.Text.Parse(ctx, transcript, today)
+	in, err := p.Text.Parse(ctx, transcript, c)
 	return transcript, in, err
 }

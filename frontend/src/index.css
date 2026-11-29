@@ -1,27 +1,42 @@
 @import "tailwindcss";
 
-/* High-contrast palette. 1rem = 18px so every text size starts at the
-   18px minimum; min-h-14 (3.5rem = 63px) clears the 56px button minimum. */
+/* 1rem = 18px, so every text size starts at the 18px minimum; min-h-14
+   (63px) clears the 56px button minimum.
+
+   Colour has one job each: green is the Owner, indigo the Helper, turmeric
+   yellow only the mic (the one thing to press), red only problems, amber
+   only "check this before saving". */
 @theme {
-  --color-ink: #0f172a;
-  --color-muted: #475569;
+  --font-sans: "Mukta", "Noto Sans Devanagari", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Baloo 2", "Mukta", system-ui, sans-serif;
+
+  --color-ink: #17241e;
+  --color-muted: #4a5a52;
   --color-paper: #ffffff;
-  --color-canvas: #f1f5f4;
-  --color-line: #cbd5e1;
-  --color-brand: #0b3d2e;
+  --color-canvas: #edf1ec;
+  --color-line: #d3dbd5;
+  --color-line-strong: #9fb0a6;
+
+  --color-brand: #1e5b43; /* Owner */
+  --color-brand-soft: #e3efe8;
   --color-brand-ink: #ffffff;
-  /* Helper mode: the header and the helper's messages turn blue. */
-  --color-helper: #1e40af;
-  --color-confirm: #92400e;
-  --color-confirm-bg: #fffbeb;
-  --color-clarify: #1e3a8a;
-  --color-clarify-bg: #eff6ff;
-  --color-danger: #991b1b;
-  --color-danger-bg: #fef2f2;
-  --color-warn: #92400e;
-  --color-warn-bg: #fffbeb;
-  --color-ok: #166534;
-  --color-low: #b91c1c;
+  --color-helper: #2e3f9e; /* Helper */
+  --color-helper-soft: #e6e9f8;
+
+  --color-mic: #f4b400; /* turmeric: the mic only */
+  --color-mic-deep: #b88400;
+
+  --color-confirm: #8a5300;
+  --color-confirm-bg: #fff4d6;
+  --color-clarify: #2e3f9e;
+  --color-clarify-bg: #eef0fb;
+  --color-danger: #b42318;
+  --color-danger-bg: #fdecea;
+  --color-warn: #8a5300;
+  --color-warn-bg: #fff4d6;
+  --color-ok: #1e6b3f;
+  --color-ok-bg: #e4f3e9;
+  --color-low: #b42318;
 }
 
 html {
@@ -31,18 +46,29 @@ html {
 body {
   background: var(--color-canvas);
   color: var(--color-ink);
-  font-family:
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    Roboto,
-    "Noto Sans",
-    "Noto Sans Devanagari",
-    sans-serif;
+  font-family: var(--font-sans);
+  line-height: 1.45;
   -webkit-tap-highlight-color: transparent;
+  text-rendering: optimizeLegibility;
+}
+
+/* Numbers that are compared (stock, money) line up. */
+.num {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
 }
 
 :focus-visible {
-  outline: 3px solid var(--color-brand);
+  outline: 3px solid var(--color-mic-deep);
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

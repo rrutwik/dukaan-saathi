@@ -34,6 +34,21 @@ type Reply struct {
 	// shows a retry button, enabled after RetryAfterSec seconds.
 	Retry         bool `json:"retry,omitempty"`
 	RetryAfterSec int  `json:"retry_after_sec,omitempty"`
+	// Unsure marks a confirm card for a command that wasn't clearly
+	// understood: it asks "Did you say …?" before anything changes.
+	Unsure bool `json:"unsure,omitempty"`
+	// Checks are numbers with a sound-alike (15 and 50), shown large.
+	Checks []Check `json:"checks,omitempty"`
+	// UndoSec is how long the change just saved can still be undone.
+	UndoSec int `json:"undo_sec,omitempty"`
+}
+
+// Check asks the user to look closely at a number that sounds like
+// another one: pandrah 15 and pachaas 50.
+type Check struct {
+	Product string `json:"product"`
+	Said    string `json:"said"` // in digits, e.g. "15"
+	Not     string `json:"not"`  // the sound-alike, e.g. "50"
 }
 
 // Item is one product line in a reply card.

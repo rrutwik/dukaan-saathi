@@ -3,6 +3,7 @@ package command
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"hackos/internal/insight"
@@ -224,13 +225,20 @@ func tToday(d insight.Day, business bool) text {
 		}
 		in := price(d.RevenuePaise, f)
 		var s string
-		if business {
+		switch {
+		case business && d.ProfitPaise < 0:
+			loss := price(-d.ProfitPaise, f)
+			s = pick(f,
+				fmt.Sprintf("Today: %d sales, %s in, but a %s loss on what was sold.", d.Sales, in, loss),
+				fmt.Sprintf("Aaj: %d bikri, %s aaye, lekin bechi cheezon par %s ka nuksan.", d.Sales, in, loss),
+				fmt.Sprintf("आज: %d बिक्री, %s आए, लेकिन बेची चीज़ों पर %s का नुकसान।", d.Sales, in, loss))
+		case business:
 			profit := price(d.ProfitPaise, f)
 			s = pick(f,
 				fmt.Sprintf("Today: %d sales, %s in, %s profit.", d.Sales, in, profit),
 				fmt.Sprintf("Aaj: %d bikri, %s aaye, %s munafa.", d.Sales, in, profit),
 				fmt.Sprintf("आज: %d बिक्री, %s आए, %s मुनाफ़ा।", d.Sales, in, profit))
-		} else {
+		default:
 			s = pick(f,
 				fmt.Sprintf("Today: %d sales, %s in.", d.Sales, in),
 				fmt.Sprintf("Aaj: %d bikri, %s aaye.", d.Sales, in),
@@ -242,6 +250,13 @@ func tToday(d insight.Day, business bool) text {
 		if d.Discarded > 0 && business {
 			loss := price(d.LossPaise, f)
 			s += pick(f, " Loss from thrown-away stock: "+loss+".", " Phenke gaye maal ka nuksan: "+loss+".", " फेंके गए माल का नुकसान: "+loss+"।")
+		}
+		if len(d.BelowCost) > 0 && business {
+			list := strings.Join(d.BelowCost, ", ")
+			s += pick(f,
+				" Sold below cost: "+list+". If a delivery's total price was saved as the cost per unit, fix the cost in Inventory.",
+				" Cost se kam mein bika: "+list+". Agar maal ka poora daam per unit cost ban gaya, to Inventory mein cost theek kijiye.",
+				" लागत से कम में बिका: "+list+"। इन्वेंटरी में लागत चेक कीजिए।")
 		}
 		return s
 	}
@@ -337,14 +352,83 @@ func groupByProduct(changes []change) []productChanges {
 
 // tConfirm is one short sentence per product:
 // "Maggi: 140 packet aaye (27 Nov), 100 packet bike. Stock 4 se 44 packet. Sahi hai?"
-// Prices and batches are on the card lines, not in the sentence.
-func tConfirm(groups []productChanges, today model.Date) text {
+// Prices and batches are on the card lines, not in the sentence. When the
+// command wasn't clearly understood, heard is set and the card asks
+// "Kya aapne '…' kaha?" first instead.
+func tConfirm(groups []productChanges, today model.Date, heard string) text {
 	return func(f form) string {
 		lines := make([]string, len(groups))
 		for i, g := range groups {
 			lines[i] = groupLine(g, today, f)
 		}
-		return strings.Join(lines, " ") + pick(f, " Is that right?", " Sahi hai?", " सही है?")
+		changes := strings.Join(lines, " ")
+		if heard != "" {
+			return pick(f,
+				fmt.Sprintf("I'm not sure I heard right. Did you say “%s”? %s", heard, changes),
+				fmt.Sprintf("Pakka samajh nahi aaya. Kya aapne “%s” kaha? %s", heard, changes),
+				fmt.Sprintf("पक्का समझ नहीं आया। क्या आपने %s कहा? %s", heard, changes))
+		}
+		return changes + pick(f, " Is that right?", " Sahi hai?", " सही है?")
+	}
+}
+
+// tChecks is spoken with a confirm card that has look-alike numbers:
+// "Please check the number: fifteen, not fifty." The card shows them large.
+func tChecks(checks []Check) text {
+	return func(f form) string {
+		parts := make([]string, len(checks))
+		for i, c := range checks {
+			said, _ := strconv.Atoi(c.Said)
+			not, _ := strconv.Atoi(c.Not)
+			parts[i] = pick(f,
+				numberWord(said, f)+", not "+numberWord(not, f),
+				numberWord(said, f)+", "+numberWord(not, f)+" nahi",
+				numberWord(said, f)+", "+numberWord(not, f)+" नहीं")
+		}
+		list := strings.Join(parts, "; ")
+		return pick(f, "Please check the number: "+list+".", "Number dhyan se dekhiye: "+list+".", "नंबर ध्यान से देखिए: "+list+"।")
+	}
+}
+
+// ---- Undo ----
+
+func tUndone(products []doneProduct) text {
+	return func(f form) string {
+		return pick(f, "Undone. ", "Undo ho gaya. ", "अनडू हो गया। ") + stockLeft(products, f)
+	}
+}
+
+func tAlreadyUndone() text {
+	return func(f form) string {
+		return pick(f, "This was already undone.", "Ye pehle hi undo ho chuka hai.", "ये पहले ही अनडू हो चुका है।")
+	}
+}
+
+func tUndoTooLate() text {
+	return func(f form) string {
+		return pick(f,
+			"Undo is only possible for 10 minutes. Fix the count in Inventory instead.",
+			"Undo sirf 10 minute tak hota hai. Inventory mein count theek kijiye.",
+			"अनडू सिर्फ दस मिनट तक होता है। इन्वेंटरी में काउंट ठीक कीजिए।")
+	}
+}
+
+func tUndoOwnerOnly() text {
+	return func(f form) string {
+		return pick(f,
+			"Only the owner can undo a delivery. Nothing was changed.",
+			"Naye maal ka undo sirf Owner kar sakte hain. Kuch nahi badla.",
+			"नए माल का अनडू सिर्फ ओनर कर सकते हैं। कुछ नहीं बदला।")
+	}
+}
+
+func tUndoUsed(p store.Product) text {
+	return func(f form) string {
+		n := name(p, f)
+		return pick(f,
+			fmt.Sprintf("Can't undo: some of this %s has been sold or removed since. Nothing was changed. Fix the count in Inventory.", n),
+			fmt.Sprintf("Undo nahi ho sakta: is %s mein se kuch bik ya hat chuka hai. Kuch nahi badla. Inventory mein count theek kijiye.", n),
+			fmt.Sprintf("अनडू नहीं हो सकता, इस %s में से कुछ बिक या हट चुका है। कुछ नहीं बदला।", n))
 	}
 }
 
@@ -523,6 +607,16 @@ func tOwnerOnlyPrice(p store.Product) text {
 	}
 }
 
+func tCostAboveMRP(p store.Product, cost, mrp int64) text {
+	return func(f form) string {
+		n, c, m, u, label := name(p, f), price(cost, f), price(mrp, f), unitWord(p.Unit, false, f), priceLabel(p.Unit, f)
+		return pick(f,
+			fmt.Sprintf("The cost %s is more than the %s %s per %s. Was %s the total? Say the cost per %s, e.g. “140 %s came at 12 rupees each”. Nothing was changed.", c, label, m, u, c, u, n),
+			fmt.Sprintf("Cost %s, %s %s per %s se zyada hai. Kya %s poora daam tha? Ek %s ka daam boliye, jaise “140 %s aaye 12 rupee wale”. Kuch nahi badla.", c, label, m, u, c, u, n),
+			fmt.Sprintf("लागत %s, %s %s प्रति %s से ज़्यादा है। क्या %s पूरा दाम था? एक %s का दाम बोलिए। कुछ नहीं बदला।", c, label, m, u, c, u))
+	}
+}
+
 func tExpiryPast(p store.Product, d model.Date) text {
 	return func(f form) string {
 		n, when := name(p, f), dateText(d, f)
@@ -564,6 +658,20 @@ func nUnknownPart() text {
 
 // ---- Clarify and errors ----
 
+// tAck answers "theek hai" or "maine order kar diya". An order placed isn't
+// stock yet, so the owner is told how to record it when it arrives.
+func tAck(role model.Role) text {
+	return func(f form) string {
+		if !role.MayRecord(model.MoveReceived) {
+			return pick(f, "OK.", "Theek hai.", "ठीक है।")
+		}
+		return pick(f,
+			`OK. When ordered stock arrives, tell me, e.g. "83 packets of Maggi came".`,
+			`Theek hai. Jab maal aaye tab bataiye, jaise "Maggi 83 packet aaye".`,
+			"ठीक है। जब माल आए तब बताइए, जैसे मैगी तिरासी पैकेट आए।")
+	}
+}
+
 func tCancelled() text {
 	return func(f form) string {
 		return pick(f, "OK, nothing was changed.", "Theek hai, kuch nahi badla.", "ठीक है, कुछ नहीं बदला।")
@@ -576,15 +684,6 @@ func tNotUnderstood() text {
 			`Sorry, I didn't understand. Try something like "Sold 5 packets of Parle-G".`,
 			`Maaf kijiye, samajh nahi aaya. Aise boliye: "Paanch packet Parle-G bik gaye".`,
 			"माफ़ कीजिए, समझ नहीं आया। फिर से बोलिए।")
-	}
-}
-
-func tUnsure() text {
-	return func(f form) string {
-		return pick(f,
-			"I'm not sure I understood that. Nothing was changed. Please say it again.",
-			"Pakka samajh nahi aaya, isliye stock nahi badla. Phir se boliye.",
-			"पक्का समझ नहीं आया, इसलिए स्टॉक नहीं बदला। फिर से बोलिए।")
 	}
 }
 

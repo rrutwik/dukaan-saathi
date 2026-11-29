@@ -17,6 +17,9 @@ const (
 	maxVoiceBytes = 2 << 20
 	// voiceField is the multipart field holding the clip.
 	voiceField = "audio"
+	// earlierSaidField and earlierReplyField carry the previous exchange, for follow-ups.
+	earlierSaidField  = "earlier_said"
+	earlierReplyField = "earlier_reply"
 	// maxSpeakRunes bounds a spoken reply, so the endpoint can't be used to
 	// read out long text on the shop's credits.
 	maxSpeakRunes = 600
@@ -48,8 +51,9 @@ func (a *API) voice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	earlier := toExchange(r.FormValue(earlierSaidField), r.FormValue(earlierReplyField))
 	out, err := a.commands.RunVoice(r.Context(), shop.FromContext(r.Context()), role,
-		speech.Audio{Data: data, ContentType: contentType})
+		speech.Audio{Data: data, ContentType: contentType}, earlier)
 	if err != nil {
 		a.internal(w, "run voice", err)
 		return

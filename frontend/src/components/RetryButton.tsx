@@ -18,7 +18,7 @@ export function RetryButton({ afterSec = 0, onRetry }: { afterSec?: number; onRe
       type="button"
       onClick={onRetry}
       disabled={left > 0}
-      className="mt-3 min-h-14 w-full rounded-xl border-2 border-danger bg-paper px-4 font-semibold text-danger disabled:opacity-60"
+      className="mt-3 min-h-12 rounded-xl border-2 border-danger bg-paper px-5 font-semibold text-danger hover:bg-danger-bg disabled:opacity-60"
     >
       {left > 0 ? ui.retryIn(left) : ui.retry}
     </button>

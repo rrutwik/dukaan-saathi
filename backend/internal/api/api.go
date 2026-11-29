@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	"hackos/internal/command"
 	"hackos/internal/insight"
+	"hackos/internal/intent"
 	"hackos/internal/model"
 	"hackos/internal/shop"
 	"hackos/internal/store"
@@ -52,6 +54,13 @@ func (a *API) Handler() http.Handler {
 	shopMux.HandleFunc("POST /api/speak", a.speak)
 	shopMux.HandleFunc("POST /api/pending/{id}/confirm", a.confirmPending)
 	shopMux.HandleFunc("POST /api/pending/{id}/cancel", a.cancelPending)
+	shopMux.HandleFunc("POST /api/pending/{id}/undo", a.undoPending)
+	shopMux.HandleFunc("PATCH /api/settings", a.updateSettings)
+	shopMux.HandleFunc("GET /api/nicknames", a.listNicknames)
+	shopMux.HandleFunc("POST /api/nicknames", a.addNickname)
+	shopMux.HandleFunc("DELETE /api/nicknames/{id}", a.deleteNickname)
+	shopMux.HandleFunc("GET /api/recount", a.recountDue)
+	shopMux.HandleFunc("POST /api/products/{id}/count", a.countProduct)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", a.health)
@@ -136,6 +145,10 @@ type movementJSON struct {
 	Qty        float64            `json:"qty"`                   // display units, signed
 	PricePaise int64              `json:"price_paise,omitempty"` // per display unit; a delivery's is its cost, owner only
 	Role       model.Role         `json:"role"`
+	Undone     bool               `json:"undone,omitempty"`
+	// UndoID is the change to send to /api/pending/{id}/undo while it can
+	// still be undone by this role; absent otherwise.
+	UndoID int64 `json:"undo_id,omitempty"`
 }
 
 // todayJSON is the day summary. Profit and losses are only sent to the owner.
@@ -155,7 +168,8 @@ func (a *API) todayReport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	today := model.Today(time.Now())
+	now := time.Now()
+	today := model.Today(now)
 	ms, err := a.store.MovementsOn(r.Context(), shop.FromContext(r.Context()), today)
 	if err != nil {
 		a.internal(w, "movements", err)
@@ -173,10 +187,13 @@ func (a *API) todayReport(w http.ResponseWriter, r *http.Request) {
 	for _, m := range ms {
 		mj := movementJSON{
 			ID: m.ID, At: m.CreatedAt, Kind: m.Kind, Product: m.ProductName, Unit: m.Unit,
-			Qty: toDisplay(m.Delta, m.Unit), Role: m.Role,
+			Qty: toDisplay(m.Delta, m.Unit), Role: m.Role, Undone: m.Undone,
 		}
 		if m.Kind == model.MoveSale || business {
 			mj.PricePaise = m.PricePaise
+		}
+		if m.PendingID > 0 && !m.Undone && role.MayRecord(m.Kind) && now.Sub(m.CreatedAt) <= store.UndoWindow {
+			mj.UndoID = m.PendingID
 		}
 		out.Movements = append(out.Movements, mj)
 	}
@@ -184,7 +201,23 @@ func (a *API) todayReport(w http.ResponseWriter, r *http.Request) {
 }
 
 type commandRequest struct {
-	Text string `json:"text"`
+	Text    string       `json:"text"`
+	Earlier *earlierJSON `json:"earlier,omitempty"` // the previous exchange, for follow-ups
+}
+
+type earlierJSON struct {
+	Said  string `json:"said"`
+	Reply string `json:"reply"`
+}
+
+// toExchange builds the previous exchange, or nil when nothing was said.
+// The parser trims both sides; this only drops empty ones.
+func toExchange(said, reply string) *intent.Exchange {
+	said, reply = strings.TrimSpace(said), strings.TrimSpace(reply)
+	if said == "" {
+		return nil
+	}
+	return &intent.Exchange{Said: said, Reply: reply}
 }
 
 func (a *API) command(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +233,11 @@ func (a *API) command(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "command too long")
 		return
 	}
-	reply, err := a.commands.Run(r.Context(), shop.FromContext(r.Context()), role, req.Text)
+	var earlier *intent.Exchange
+	if req.Earlier != nil {
+		earlier = toExchange(req.Earlier.Said, req.Earlier.Reply)
+	}
+	reply, err := a.commands.Run(r.Context(), shop.FromContext(r.Context()), role, req.Text, earlier)
 	if err != nil {
 		a.internal(w, "run command", err)
 		return

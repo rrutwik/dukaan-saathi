@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ui } from "../strings";
 import { stopSpeaking, unlockAudio } from "../voice/player";
+import { MicIcon } from "./Icons";
 import { maxClipMs, MicError, minClipMs, startRecording, type Recording } from "../voice/recorder";
 
 // tickMs refreshes the recording timer.
@@ -114,30 +115,13 @@ export function MicButton({ onClip, onProblem, onRecording }: Props) {
       onKeyDown={onKeyDown}
       onKeyUp={onKeyUp}
       onContextMenu={(e) => e.preventDefault()}
-      className={`flex size-14 shrink-0 touch-none items-center justify-center rounded-full text-white select-none ${
-        recording ? "scale-110 bg-low ring-4 ring-low/30" : "bg-brand"
-      } transition-transform`}
+      className={`flex size-16 shrink-0 touch-none items-center justify-center rounded-full select-none transition-transform ${
+        recording
+          ? "scale-110 bg-danger text-white ring-8 ring-danger/20"
+          : "bg-mic text-ink shadow-[0_3px_0_var(--color-mic-deep)] hover:brightness-105 active:translate-y-0.5 active:shadow-none"
+      }`}
     >
-      <MicIcon />
+      <MicIcon className="size-8" />
     </button>
-  );
-}
-
-function MicIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      className="size-7"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <rect x="9" y="2" width="6" height="12" rx="3" />
-      <path d="M5 10a7 7 0 0 0 14 0" />
-      <path d="M12 17v5" />
-    </svg>
   );
 }

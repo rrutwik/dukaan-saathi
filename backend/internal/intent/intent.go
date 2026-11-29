@@ -28,6 +28,9 @@ const (
 	ActionRecordReceived Action = "record_received"
 	ActionRecordDiscard  Action = "record_discard"
 
+	// ActionAck is the shopkeeper only telling or agreeing ("theek hai",
+	// "maine order kar diya"): nothing to answer or record.
+	ActionAck     Action = "ack"
 	ActionUnknown Action = "unknown"
 )
 
@@ -35,7 +38,7 @@ const (
 var Actions = []Action{
 	ActionCheckStock, ActionCheckPrice, ActionLowStock, ActionExpiring, ActionReorder,
 	ActionTodaySummary, ActionSellFirst, ActionRecordSale, ActionRecordReceived,
-	ActionRecordDiscard, ActionUnknown,
+	ActionRecordDiscard, ActionAck, ActionUnknown,
 }
 
 // ChangesStock reports whether the action would change stock if confirmed.
@@ -122,10 +125,24 @@ func (in Intent) HasChanges() bool {
 	return false
 }
 
-// Parser turns text into an Intent. today lets the model resolve "kal",
-// "parso" and expiry dates.
+// Exchange is the previous command and the assistant's reply, so a
+// follow-up ("5", "nahi, 15", "aur Maggi?") can be understood.
+type Exchange struct {
+	Said  string
+	Reply string
+}
+
+// Context is what a command is read against.
+type Context struct {
+	// Today lets the model resolve "kal", "parso" and expiry dates.
+	Today model.Date
+	// Earlier is the previous exchange, or nil when there is none or it is old.
+	Earlier *Exchange
+}
+
+// Parser turns text into an Intent.
 type Parser interface {
-	Parse(ctx context.Context, text string, today model.Date) (Intent, error)
+	Parse(ctx context.Context, text string, c Context) (Intent, error)
 }
 
 var (
@@ -153,6 +170,6 @@ func (e *BusyError) Is(target error) bool { return target == ErrBusy }
 type NoKeyParser struct{}
 
 // Parse always reports that the key is not set.
-func (NoKeyParser) Parse(context.Context, string, model.Date) (Intent, error) {
+func (NoKeyParser) Parse(context.Context, string, Context) (Intent, error) {
 	return Intent{}, ErrKeyNotSet
 }

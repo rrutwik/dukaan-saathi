@@ -50,6 +50,16 @@ func (w writer) reply(kind ReplyKind, fn func(form) string) Reply {
 	return r
 }
 
+// addSpeech appends a sentence that is spoken but not shown, because the
+// screen already shows the same fact another way (e.g. a number check).
+func (w writer) addSpeech(r *Reply, fn func(form) string) {
+	f := formHindiSpeech
+	if w.lang == model.LangEnglish {
+		f = formEnglish
+	}
+	r.Speech += " " + fn(f)
+}
+
 // displayForm is the form used for item lines and notes on screen.
 func (w writer) displayForm() form {
 	if w.lang == model.LangEnglish {
@@ -174,6 +184,9 @@ func unitWord(u model.Unit, plural bool, f form) string {
 
 // price formats paise: "₹45", "₹1,240.50", or "45 रुपये 50 पैसे" for speech.
 func price(paise int64, f form) string {
+	if paise < 0 {
+		return "−" + price(-paise, f)
+	}
 	rupees, rest := paise/paisePerRupee, paise%paisePerRupee
 	if f == formHindiSpeech {
 		s := fmt.Sprintf("%d रुपये", rupees)

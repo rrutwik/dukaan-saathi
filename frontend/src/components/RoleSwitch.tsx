@@ -7,10 +7,17 @@ const options: { role: Role; label: string }[] = [
   { role: "helper", label: ui.helper },
 ];
 
-export function RoleSwitch() {
+const selectedText: Record<Role, string> = { owner: "text-brand", helper: "text-helper" };
+
+/** Owner/Helper switch, on the coloured header or sidebar. */
+export function RoleSwitch({ wide = false }: { wide?: boolean }) {
   const role = useRole();
   return (
-    <div role="radiogroup" aria-label={ui.roleLabel} className="flex rounded-xl bg-white/15 p-1">
+    <div
+      role="radiogroup"
+      aria-label={ui.roleLabel}
+      className={`grid grid-cols-2 rounded-xl bg-black/20 p-1 ${wide ? "w-full" : ""}`}
+    >
       {options.map((o) => (
         <button
           key={o.role}
@@ -18,8 +25,8 @@ export function RoleSwitch() {
           role="radio"
           aria-checked={role === o.role}
           onClick={() => setRole(o.role)}
-          className={`min-h-14 rounded-lg px-3 font-semibold ${
-            role === o.role ? `bg-paper ${o.role === "helper" ? "text-helper" : "text-brand"}` : "text-brand-ink"
+          className={`min-h-12 rounded-lg px-3 font-semibold transition-colors ${
+            role === o.role ? `bg-paper shadow-sm ${selectedText[o.role]}` : "text-brand-ink/90 hover:bg-white/10"
           }`}
         >
           {o.label}

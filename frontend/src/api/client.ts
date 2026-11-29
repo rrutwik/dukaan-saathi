@@ -3,9 +3,11 @@ import type {
   BatchUpdate,
   Insights,
   Lang,
+  Nickname,
   Product,
   ProductUpdate,
   Reply,
+  ReplyLanguage,
   Session,
   Today,
   VoiceReply,
@@ -58,6 +60,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 // httpNoContent: /speak answers 204 when the browser's own voice should be used.
 const httpNoContent = 204;
 
+/** The previous command and its reply. */
+export interface Earlier {
+  said: string;
+  reply: string;
+}
+
 export const api = {
   session: () => request<Session>("/session"),
   products: (q: string) => request<Product[]>(`/products?q=${encodeURIComponent(q)}`),
@@ -67,11 +75,16 @@ export const api = {
     request<Product>(`/batches/${id}`, { method: "PATCH", body: JSON.stringify(update) }),
   insights: () => request<Insights>("/insights"),
   today: () => request<Today>("/today"),
-  command: (text: string) =>
-    request<Reply>("/command", { method: "POST", body: JSON.stringify({ text }) }),
-  voice: (clip: Blob) => {
+  /** earlier is the previous exchange, so a follow-up ("5", "nahi, 15") is understood. */
+  command: (text: string, earlier?: Earlier) =>
+    request<Reply>("/command", { method: "POST", body: JSON.stringify({ text, earlier }) }),
+  voice: (clip: Blob, earlier?: Earlier) => {
     const form = new FormData();
     form.append("audio", clip, "clip");
+    if (earlier) {
+      form.append("earlier_said", earlier.said);
+      form.append("earlier_reply", earlier.reply);
+    }
     return request<VoiceReply>("/voice", { method: "POST", body: form });
   },
   /** The reply as audio, or null when the browser should speak it itself. */
@@ -81,4 +94,14 @@ export const api = {
   },
   confirm: (pendingId: number) => request<Reply>(`/pending/${pendingId}/confirm`, { method: "POST" }),
   cancel: (pendingId: number) => request<Reply>(`/pending/${pendingId}/cancel`, { method: "POST" }),
+  undo: (pendingId: number) => request<Reply>(`/pending/${pendingId}/undo`, { method: "POST" }),
+  setReplyLanguage: (reply_language: ReplyLanguage) =>
+    request<Session>("/settings", { method: "PATCH", body: JSON.stringify({ reply_language }) }),
+  nicknames: () => request<Nickname[]>("/nicknames"),
+  addNickname: (product_id: number, alias: string) =>
+    request<Nickname[]>("/nicknames", { method: "POST", body: JSON.stringify({ product_id, alias }) }),
+  deleteNickname: (id: number) => request<Nickname[]>(`/nicknames/${id}`, { method: "DELETE" }),
+  recount: () => request<Product[]>("/recount"),
+  count: (id: number, qty: number) =>
+    request<Product>(`/products/${id}/count`, { method: "POST", body: JSON.stringify({ qty }) }),
 };
