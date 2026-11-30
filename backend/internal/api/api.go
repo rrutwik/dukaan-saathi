@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"hackos/internal/command"
+	"hackos/internal/geo"
 	"hackos/internal/insight"
 	"hackos/internal/intent"
 	"hackos/internal/model"
@@ -43,11 +44,12 @@ type API struct {
 	store    *store.Store
 	commands *command.Service
 	log      *slog.Logger
+	geo      *geo.Locator // nil: no location lookups
 }
 
 // New builds the API.
-func New(st *store.Store, commands *command.Service, log *slog.Logger) *API {
-	return &API{store: st, commands: commands, log: log}
+func New(st *store.Store, commands *command.Service, log *slog.Logger, loc *geo.Locator) *API {
+	return &API{store: st, commands: commands, log: log, geo: loc}
 }
 
 // Handler returns every route. All but /api/health run inside a shop.
@@ -75,7 +77,7 @@ func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	// /api/health is left out of the request log: Docker checks it every 10 s.
 	mux.HandleFunc("GET /api/health", a.health)
-	mux.Handle("/api/", shop.Middleware(a.store, a.log, reqlog.Middleware(a.log, shop.FromContext, shopMux)))
+	mux.Handle("/api/", shop.Middleware(a.store, a.log, a.geo, reqlog.Middleware(a.log, shop.FromContext, shopMux)))
 	return mux
 }
 

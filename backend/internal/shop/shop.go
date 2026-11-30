@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"hackos/internal/geo"
 	"hackos/internal/reqlog"
 	"hackos/internal/store"
 )
@@ -38,7 +39,7 @@ func FromContext(ctx context.Context) string {
 
 // Middleware loads the caller's shop from the cookie, or creates a new
 // seeded shop and sets the cookie.
-func Middleware(st *store.Store, log *slog.Logger, next http.Handler) http.Handler {
+func Middleware(st *store.Store, log *slog.Logger, loc *geo.Locator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		now := time.Now()
@@ -64,12 +65,15 @@ func Middleware(st *store.Store, log *slog.Logger, next http.Handler) http.Handl
 			}
 			// A new shop means a new visitor (or a cleared cookie): the
 			// clearest sign that someone opened the demo.
+			ip := reqlog.ClientIP(r)
 			log.Info("new shop",
 				"shop", id,
-				"ip", reqlog.ClientIP(r),
+				"ip", ip,
 				"user_agent", r.UserAgent(),
 				"referer", r.Referer(),
 			)
+			loc.Visitor(id, ip) // logs "visitor location" in the background
+
 			http.SetCookie(w, &http.Cookie{
 				Name:     cookieName,
 				Value:    id,

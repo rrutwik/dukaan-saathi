@@ -14,6 +14,7 @@ import (
 	"hackos/internal/api"
 	"hackos/internal/command"
 	"hackos/internal/config"
+	"hackos/internal/geo"
 	"hackos/internal/intent"
 	"hackos/internal/quota"
 	"hackos/internal/shop"
@@ -102,7 +103,7 @@ func run(cfg config.Config, log *slog.Logger) error {
 	})
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           api.New(st, commands, log).Handler(),
+		Handler:           api.New(st, commands, log, geo.New(cfg.GeoIP.URL, cfg.GeoIP.Token, log)).Handler(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,

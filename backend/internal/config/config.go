@@ -6,6 +6,8 @@ package config
 import (
 	"os"
 	"strconv"
+
+	"hackos/internal/geo"
 )
 
 const (
@@ -40,6 +42,7 @@ type Config struct {
 	Addr    string
 	DBPath  string
 	LogFile string // the log is written here as well as to stdout
+	GeoIP   GeoIP
 	LLM     LLM
 	Sarvam  Sarvam
 	Whisper Whisper
@@ -66,6 +69,12 @@ type Whisper struct {
 	Model   string
 }
 
+// GeoIP looks up where new visitors are, for the log.
+type GeoIP struct {
+	URL   string // with %s for the IP; "off" turns lookups off
+	Token string // optional ipinfo.io token, for higher limits
+}
+
 // Daily caps provider calls across all shops per day.
 type Daily struct {
 	LLM, STT, TTS int
@@ -78,6 +87,10 @@ func Load() Config {
 		Addr:    env("ADDR", defaultAddr),
 		DBPath:  env("DB_PATH", defaultDBPath),
 		LogFile: env("LOG_FILE", defaultLogFile),
+		GeoIP: GeoIP{
+			URL:   env("GEOIP_URL", geo.DefaultURL),
+			Token: os.Getenv("GEOIP_TOKEN"),
+		},
 		LLM: LLM{
 			BaseURL: env("LLM_BASE_URL", defaultLLMBaseURL),
 			APIKey:  env("LLM_API_KEY", groqKey),
