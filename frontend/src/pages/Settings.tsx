@@ -12,13 +12,11 @@ const httpConflict = 409;
 
 export function Settings() {
   return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto flex max-w-3xl flex-col gap-8 px-4 py-5 lg:px-8">
-        <h1 className="font-display text-3xl font-bold">{ui.settingsTitle}</h1>
-        <ReplyLanguageSection />
-        <NicknamesSection />
-        <VoiceSection />
-      </div>
+    <div className="mx-auto flex max-w-3xl flex-col gap-7 px-4 py-5 lg:px-8">
+      <h1 className="font-display text-3xl leading-tight font-bold">{ui.settingsTitle}</h1>
+      <ReplyLanguageSection />
+      <NicknamesSection />
+      <VoiceSection />
     </div>
   );
 }
@@ -26,7 +24,7 @@ export function Settings() {
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
     <section>
-      <h2 className="text-xl font-bold">{title}</h2>
+      <h2 className="font-display text-xl font-bold">{title}</h2>
       {hint && <p className="mt-0.5 max-w-prose text-muted">{hint}</p>}
       <div className="mt-3">{children}</div>
     </section>
@@ -51,14 +49,14 @@ function ReplyLanguageSection() {
               aria-checked={on}
               disabled={set.isPending}
               onClick={() => set.mutate(l)}
-              className={`flex min-h-14 flex-col items-start rounded-2xl border-2 px-4 py-3 text-left ${
-                on ? "border-brand bg-brand-soft" : "border-line bg-paper hover:border-line-strong"
+              className={`flex min-h-14 flex-col items-start rounded-2xl px-4 py-3 text-left ${
+                on ? "bg-brand-soft ring-2 ring-brand" : "surface hover:bg-canvas"
               }`}
             >
-              <span className="flex items-center gap-2 text-lg font-bold">
+              <span className="flex items-center gap-2 font-semibold">
                 <span
                   aria-hidden="true"
-                  className={`flex size-5 items-center justify-center rounded-full border-2 ${on ? "border-brand" : "border-line-strong"}`}
+                  className={`flex size-5 items-center justify-center rounded-full border-2 ${on ? "border-brand" : "border-field"}`}
                 >
                   {on && <span className="size-2.5 rounded-full bg-brand" />}
                 </span>
@@ -89,11 +87,11 @@ function NicknamesSection() {
     <Section title={ui.nicknamesTitle} hint={ui.nicknamesHint}>
       {nicknames.data?.length === 0 && <p className="text-muted">{ui.nicknamesNone}</p>}
       {nicknames.data && nicknames.data.length > 0 && (
-        <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-paper">
+        <ul className="surface divide-y divide-line overflow-hidden">
           {nicknames.data.map((n) => (
             <li key={n.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
               <p className="min-w-0">
-                <span className="text-lg font-semibold">“{n.alias}”</span>
+                <span className="font-semibold">“{n.alias}”</span>
                 <span className="text-muted"> = {n.product}</span>
               </p>
               {isOwner && (
@@ -130,14 +128,16 @@ function AddNickname() {
 
   const err = add.error;
   const message = err ? (err instanceof ApiError && err.status === httpConflict ? err.message : ui.saveFailed) : null;
-  const field =
-    "min-h-14 w-full rounded-xl border-2 border-line-strong bg-paper px-3 text-lg focus:border-ink focus:outline-none";
-
   return (
-    <form onSubmit={onSubmit} className="mt-4 grid gap-3 rounded-2xl border border-line bg-paper p-4 sm:grid-cols-2">
-      <label className="flex flex-col gap-1 font-medium">
+    <form onSubmit={onSubmit} className="surface mt-4 grid gap-3 p-4 sm:grid-cols-2">
+      <label className="flex flex-col gap-1 font-semibold">
         {ui.nicknameProduct}
-        <select required value={productId} onChange={(e) => setProductId(e.target.value)} className={field}>
+        <select
+          required
+          value={productId}
+          onChange={(e) => setProductId(e.target.value)}
+          className="field font-normal"
+        >
           <option value="">{ui.nicknameChoose}</option>
           {products.data?.map((p) => (
             <option key={p.id} value={p.id}>
@@ -146,7 +146,7 @@ function AddNickname() {
           ))}
         </select>
       </label>
-      <label className="flex flex-col gap-1 font-medium">
+      <label className="flex flex-col gap-1 font-semibold">
         {ui.nicknameName}
         <input
           required
@@ -154,7 +154,7 @@ function AddNickname() {
           onChange={(e) => setAlias(e.target.value)}
           placeholder={ui.nicknamePlaceholder}
           autoComplete="off"
-          className={`${field} placeholder:text-muted`}
+          className="field font-normal"
         />
       </label>
       {message && (
@@ -165,7 +165,7 @@ function AddNickname() {
       <button
         type="submit"
         disabled={add.isPending}
-        className="min-h-14 rounded-xl bg-brand px-5 text-lg font-bold text-brand-ink disabled:opacity-60 sm:col-span-2 sm:justify-self-start"
+        className="btn-primary bg-brand sm:col-span-2 sm:justify-self-start"
       >
         {ui.nicknameAdd}
       </button>
@@ -179,7 +179,7 @@ function VoiceSection() {
   if (!s) return null;
   return (
     <Section title={ui.voiceTitle}>
-      <ul className="flex flex-col gap-1 text-lg">
+      <ul className="flex flex-col gap-1">
         <li>{s.voice_ready ? ui.voiceOn : ui.voiceOff}</li>
         <li className="text-muted">{s.tts_ready ? ui.voiceServer : ui.voiceBrowser}</li>
       </ul>

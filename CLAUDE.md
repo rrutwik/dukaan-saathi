@@ -13,6 +13,8 @@ Steps 1 and 1b (batches, expiry, multi-step commands, explained suggestions, Tod
 
 Step 4 was written on 2026-11-29: the intent cache, the README update, and the nginx header fix. The owner still has to run the fresh-clone check and the live link (see the README). The full plan is in `/Users/rutwik/.claude/plans/distributed-dancing-chipmunk.md`.
 
+A UI redesign (voice-first Home, answer-first replies, Inventory rows with filters and a product sheet, shadows instead of borders) was written on 2026-11-30 from an approved mockup and is waiting for the owner to test it. Its plan is `/Users/rutwik/.claude/plans/jiggly-seeking-fairy.md`.
+
 ## Decisions
 
 - **Backend:** Go, standard library `net/http`, SQLite through a pure-Go driver (no CGO). It holds every API key. The browser never calls a provider directly, because the live link is public.
@@ -61,26 +63,30 @@ The LLM never writes stock directly. It returns a structured intent (action, pro
 ## Screens and UI
 
 - **Home:**
+  - a "today" strip on top: money in (opens Today), and the low and expiring counts (each asks its question);
   - a chat of the last 5 exchanges, kept in memory across tabs;
-  - the text box and a turmeric-yellow hold-to-talk mic;
+  - voice first: on phones and tablets a big turmeric mic in the centre, with a keyboard button that opens the text box. From `lg` the text box and a smaller mic sit side by side. While held, a listening panel shows a live level meter and the timer; sliding the finger away cancels;
   - the Owner/Helper switch;
-  - a bell whose badge counts what needs attention (low, expiring, to order, not selling; red when urgent), opening the full list with reasons. On wide screens (`xl`) the list is always shown beside the chat.
-  - A confirm card shows its Yes/No result, then Undo, in the same card. Each fact appears once.
-- **Inventory:** search, a grid of product cards with batches, owner edits, and a weekly-count banner leading to `/inventory/count`.
-- **Today:** money in, profit or loss, and the day's changes, with Undo for 10 minutes. Undone rows are struck through.
+  - a bell whose badge counts expiring and to-order items (red when urgent; "not selling" is listed but not counted), opening the full list with reasons. Tapping an item opens it in Inventory. On wide screens (`xl`) the list is always shown beside the chat.
+  - A reply leads with its answer (a product and a big number). A confirm card shows its Yes/No result, then Undo, in the same card. Each fact appears once.
+- **Inventory:** search and filter chips (All / Low / Expiring / Not selling), one row per product with at most one status pill, a sheet per product with batches and owner edits, and a weekly-count bar leading to `/inventory/count`.
+- **Today:** money in, profit or loss, and the day's changes, with Undo for 10 minutes. Undone rows are greyed and struck through.
 - **Settings:** reply language, nicknames (owner only), and voice status.
 
-Text at least 18px, buttons at least 56px tall, high contrast, usable with one hand.
+Text at least 18px (only tab labels, badges and timestamps may be 15–16px, `text-sm`), buttons at least 56px tall, high contrast, usable with one hand.
 
 **Visual system** (`index.css`):
-- Each colour has one job: green `brand` is Owner, indigo `helper` is Helper, turmeric `mic` is only the mic, red is only problems, and amber `confirm`/`warn` is "check this".
+- Each colour has one job: green `brand` is Owner, indigo `helper` is Helper, turmeric `mic` is only the mic, red is only problems, and amber `confirm`/`warn` is "check this". Sold and received stock are neutral; only thrown-away stock is red.
 - Mukta is the text font (Latin and Devanagari). Baloo 2 (`font-display`, and `.num` for numbers that are compared) is for headings and big numbers. Both load from Google Fonts, with system fonts as a fallback.
-- A reply's kind shows as a coloured left edge, not a full coloured border.
+- Three emphasis levels: regular sentences, semibold names and labels, bold numbers. Secondary text is `muted`.
+- Surfaces are set apart by a soft shadow (`surface`), not borders; buttons are filled (`btn-primary`, `btn-tonal`), never grey outlines; inputs use `field`; status tags use `pill`. These are `@utility` classes in `index.css`.
+- A reply's kind shows as a small labelled header ("Check and confirm", "Did you say this?"), not a coloured edge.
 - Labels are never in all caps.
 - Layout:
   - **Phone and tablet:** a mode-coloured header and bottom tabs.
   - **From `lg`:** a mode-coloured sidebar instead.
   - Content is centred with a max width per page.
+  - **The page scrolls, never an inner box** (nested scroll boxes were stiff on iOS). The header is `sticky`, the tabs are `fixed`, and `--header-h` and `--tabs-h` in `index.css` keep room for them. The Home composer is `sticky` above the tabs. While the command box has focus the tabs hide, so the box sits on the keyboard.
 
 ## Build order
 
@@ -197,13 +203,15 @@ Loose goods (kg, L) have one shop rate instead of a printed MRP. Dates use a fix
 
 **Frontend.** In `frontend/src`:
 - `api/` has the typed client, the TanStack Query hooks, and `types.ts`, which mirrors the Go JSON.
-- `components/MicButton.tsx` is hold-to-talk (pointer or Space/Enter held), from 0.6 s up to 15 s. It stops any reply being spoken before recording. `voice/recorder.ts` wraps MediaRecorder and checks support (https, getUserMedia). `voice/player.ts` plays the server's mp3, falls back to `speechSynthesis`, and unlocks iOS audio with a silent WAV on the first press. Spoken commands get spoken replies, and every reply card has a speaker button.
-- `components/Attention.tsx` has the bell with its side sheet (a modal `<dialog>`) and `AttentionPanel`, the always-visible list on wide screens.
+- `components/MicButton.tsx` is hold-to-talk (pointer or Space/Enter held), from 0.6 s up to 15 s; sliding more than 80px away cancels. It stops any reply being spoken before recording, and reports the time, `Recording.level()` and the cancel state to Home's listening panel. `voice/recorder.ts` wraps MediaRecorder and checks support (https, getUserMedia), with an `AnalyserNode` for the level meter. Where MediaRecorder is missing (Chrome and in-app browsers on iPhone) it records with Web Audio and sends 16 kHz WAV. `voice/player.ts` plays the server's mp3, falls back to `speechSynthesis`, and unlocks iOS audio with a silent WAV on the first press. Spoken commands get spoken replies, and every reply card has a speaker button.
+- `components/Sheet.tsx` is the one modal `<dialog>`: a bottom sheet on phones and tablets, a right-hand sheet from `lg`. Its inner list is the only allowed inner scroll.
+- `components/Attention.tsx` has the bell with its sheet and `AttentionPanel`, the always-visible list on wide screens. Items link to `/inventory?q=<product>`.
+- `components/TodayStrip.tsx` is the Home summary; `components/ProductSheet.tsx` is the Inventory product sheet with the batch and price forms. Inventory keeps its search and filter in `?q=` and `?filter=`.
 - `chat.ts` holds the Home chat outside React state, so switching tabs keeps it (and its Undo). It is memory only.
 - `components/ReplyCard.tsx` shows one exchange: the unsure header, number checks, items, notes, then Yes/No → saved → Undo in place.
 - `pages/`:
   - Home: the chat, and the attention panel on `xl`;
-  - Inventory: a grid of product cards and the count banner;
+  - Inventory: filter chips, product rows and the count bar;
   - Count: the weekly shelf count;
   - Today: totals and changes, with Undo;
   - Settings.

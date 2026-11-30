@@ -97,6 +97,7 @@ Every variable is optional. See [`.env.example`](.env.example).
 | `DAILY_LLM_CALLS` | `500` | Daily caps across all shops, so free credits last. Each shop also has its own smaller cap. |
 | `DAILY_STT_CALLS` | `400` | |
 | `DAILY_TTS_CALLS` | `150` | After this, replies use the browser's voice. |
+| `WEB_ADDR` | `8080` | Host port Compose publishes the app on, e.g. `127.0.0.1:8090` behind a host nginx. |
 | `ADDR` | `:8080` | API listen address (set by Compose). |
 | `DB_PATH` | `shop.db` | SQLite file (set by Compose to `/data/shop.db`). |
 

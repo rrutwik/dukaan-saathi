@@ -15,7 +15,9 @@ services:
   web:
     build: ./frontend
     ports:
-      - "8080:80"
+      # Host port for the app. On a server that already uses 8080, set
+      # WEB_ADDR=127.0.0.1:8090 in .env and put the host's nginx in front.
+      - "${WEB_ADDR:-8080}:80"
     depends_on:
       api:
         condition: service_healthy

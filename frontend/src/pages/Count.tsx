@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { useCount, useRecount } from "../api/hooks";
 import type { Product } from "../api/types";
-import { CheckIcon } from "../components/Icons";
+import { ArrowLeftIcon, CheckIcon } from "../components/Icons";
 import { useRole } from "../role";
 import { isLoose, qty, ui, unitLabel } from "../strings";
 
@@ -23,13 +23,17 @@ export function Count() {
   const allDone = list !== null && list.length > 0 && list.every((p) => p.id in counted);
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div>
       <div className="mx-auto max-w-3xl px-4 py-5 lg:px-8">
-        <Link to="/inventory" className="inline-flex min-h-11 items-center font-semibold text-brand hover:underline">
-          ← {ui.back}
+        <Link
+          to="/inventory"
+          className="-ml-2 inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2 font-semibold text-brand hover:bg-brand-soft"
+        >
+          <ArrowLeftIcon className="size-5" />
+          {ui.back}
         </Link>
-        <h1 className="mt-1 font-display text-3xl font-bold">{ui.countTitle}</h1>
-        <p className="mt-1 max-w-prose text-lg text-muted">{ui.countIntro}</p>
+        <h1 className="mt-1 font-display text-3xl leading-tight font-bold">{ui.countTitle}</h1>
+        <p className="mt-1 max-w-prose text-muted">{ui.countIntro}</p>
 
         {role !== "owner" && <p className="mt-4 font-semibold">{ui.ownerOnly}</p>}
         {role === "owner" && (
@@ -80,9 +84,9 @@ function CountRow({ product: p, diff, onCounted }: RowProps) {
   };
 
   return (
-    <li className={`rounded-2xl border bg-paper p-4 ${done ? "border-l-4 border-line border-l-ok" : "border-line"}`}>
+    <li className={`p-4 ${done ? "rounded-2xl bg-ok-bg" : "surface"}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-lg font-bold">{p.name}</h2>
+        <h2 className="font-semibold">{p.name}</h2>
         <p className="text-muted">
           {ui.countExpected}{" "}
           <span className="num text-2xl font-bold text-ink">
@@ -98,31 +102,27 @@ function CountRow({ product: p, diff, onCounted }: RowProps) {
         </p>
       ) : (
         <form onSubmit={onSubmit} className="mt-3 flex flex-wrap items-end gap-3">
-          <label className="flex min-w-36 flex-1 flex-col gap-1 font-medium">
+          <label className="flex min-w-36 flex-1 flex-col gap-1 font-semibold">
             {ui.countLabel(unit)}
-            <input
-              type="number"
-              inputMode={isLoose(p.unit) ? "decimal" : "numeric"}
-              min="0"
-              step={isLoose(p.unit) ? "0.001" : "1"}
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              className="num min-h-14 w-full rounded-xl border-2 border-line-strong bg-paper px-3 text-2xl focus:border-ink focus:outline-none"
-            />
+            <span className="relative block">
+              <input
+                type="number"
+                inputMode={isLoose(p.unit) ? "decimal" : "numeric"}
+                min="0"
+                step={isLoose(p.unit) ? "0.001" : "1"}
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                className="num field min-h-14 pr-14 text-2xl"
+              />
+              <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 font-normal text-muted">
+                {unit}
+              </span>
+            </span>
           </label>
-          <button
-            type="submit"
-            disabled={count.isPending || value.trim() === ""}
-            className="min-h-14 rounded-xl bg-brand px-5 font-bold text-brand-ink disabled:opacity-50"
-          >
+          <button type="submit" disabled={count.isPending || value.trim() === ""} className="btn-primary bg-brand">
             {ui.countSave}
           </button>
-          <button
-            type="button"
-            disabled={count.isPending}
-            onClick={() => save(p.stock)}
-            className="min-h-14 rounded-xl border-2 border-line-strong px-5 font-bold hover:bg-canvas disabled:opacity-50"
-          >
+          <button type="button" disabled={count.isPending} onClick={() => save(p.stock)} className="btn-tonal">
             {ui.countMatches}
           </button>
           {count.isError && (

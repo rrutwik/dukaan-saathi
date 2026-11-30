@@ -52,12 +52,20 @@ func tEnough(p store.Product, want int64, today model.Date) text {
 		if sellable == 0 {
 			return tStock(p, today)(f)
 		}
-		n, a := name(p, f), amount(sellable, p.Unit, f)
+		// The asked amount is said back first, so "dedh kilo" is clearly
+		// understood as 1.5 kg and not confused with the total in stock.
+		n, a, w := name(p, f), amount(sellable, p.Unit, f), amount(want, p.Unit, f)
 		var s string
 		if sellable >= want {
-			s = pick(f, fmt.Sprintf("Yes, %s: %s in stock.", n, a), fmt.Sprintf("Haan, %s %s hai.", n, a), fmt.Sprintf("हाँ, %s %s है।", n, a))
+			s = pick(f,
+				fmt.Sprintf("Yes, %s of %s is there. %s in stock in all.", w, n, a),
+				fmt.Sprintf("Haan, %s %s hai. Kul stock %s.", w, n, a),
+				fmt.Sprintf("हाँ, %s %s है। कुल स्टॉक %s।", w, n, a))
 		} else {
-			s = pick(f, fmt.Sprintf("No, only %s of %s left.", a, n), fmt.Sprintf("Nahi, %s sirf %s hai.", n, a), fmt.Sprintf("नहीं, %s सिर्फ %s है।", n, a))
+			s = pick(f,
+				fmt.Sprintf("No, %s of %s isn't there. Only %s left.", w, n, a),
+				fmt.Sprintf("Nahi, %s %s nahi hai. Sirf %s bacha hai.", w, n, a),
+				fmt.Sprintf("नहीं, %s %s नहीं है। सिर्फ %s बचा है।", w, n, a))
 		}
 		return s + expiredNote(p.Stock()-sellable, p.Unit, f)
 	}

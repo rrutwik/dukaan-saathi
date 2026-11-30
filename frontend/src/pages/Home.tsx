@@ -4,9 +4,10 @@ import { useSession, useStockChanged } from "../api/hooks";
 import type { Reply } from "../api/types";
 import { newEntryId, patchEntry, updateEntries, useEntries } from "../chat";
 import { AttentionPanel } from "../components/Attention";
-import { SendIcon } from "../components/Icons";
-import { MicButton, type MicProblem } from "../components/MicButton";
+import { ChevronRightIcon, KeyboardIcon, SendIcon } from "../components/Icons";
+import { MicButton, type MicProblem, type RecordingState } from "../components/MicButton";
 import { ReplyCard, undoDeadline, type Entry, type Resolution, type Runner } from "../components/ReplyCard";
+import { TodayStrip } from "../components/TodayStrip";
 import { getRole } from "../role";
 import { ui } from "../strings";
 import { speakReply } from "../voice/player";
@@ -17,6 +18,11 @@ const msPerSecond = 1000;
 // followUpMs: the previous exchange is sent as context only if this recent,
 // so "5" right after "How much?" is understood but an old chat isn't dragged in.
 const followUpMs = 10 * 60 * msPerSecond;
+// meterShape: each bar's share of the level, so the meter looks like a voice, not a block.
+const meterShape = [0.35, 0.7, 1, 0.55, 0.85, 0.45, 0.25];
+// meterMinPx and meterMaxPx: a bar's height when silent and at full level.
+const meterMinPx = 6;
+const meterMaxPx = 44;
 
 function failureText(err: unknown): string {
   return err instanceof ApiError && err.status === 0 ? ui.networkError : ui.serverError;
@@ -31,6 +37,7 @@ const problemText: Record<MicProblem, string> = {
   blocked: ui.micBlocked,
   missing: ui.micMissing,
   short: ui.micShort,
+  cancelled: ui.voiceCancelled,
 };
 
 /** The last exchange, for follow-ups: what was said and the latest reply to it. */
@@ -45,9 +52,10 @@ function earlierFrom(entries: Entry[]): Earlier | undefined {
 export function Home() {
   const entries = useEntries();
   const [text, setText] = useState("");
-  const [recordingMs, setRecordingMs] = useState<number | null>(null);
+  const [rec, setRec] = useState<RecordingState | null>(null);
   const [hint, setHint] = useState<string | null>(null);
-  const listEnd = useRef<HTMLDivElement>(null);
+  // Phones start with the big mic; the keyboard button switches to typing.
+  const [typing, setTyping] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const stockChanged = useStockChanged();
   const session = useSession();
@@ -62,10 +70,22 @@ export function Home() {
         : session.data && !session.data.voice_ready
           ? ui.voiceKeyMissing
           : null;
+  const voiceOk = !noMic;
+  // The big-mic layout on phones and tablets; laptops always show the text box.
+  const voiceLayout = voiceOk && !typing;
 
+  // Follow the conversation: scroll the page to the newest card when one is
+  // added or its state changes, but not on every small update (so reading an
+  // older card isn't interrupted by, say, an Undo timer).
+  const last = entries.at(-1);
+  const lastKey = `${entries.length}:${last?.state}:${last?.resolution?.state}:${last?.resolution?.undo?.state}`;
   useEffect(() => {
-    listEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [entries]);
+    // The page's very end, where the composer sits right under the last card.
+    const frame = requestAnimationFrame(() =>
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [lastKey]);
 
   const resolve = (id: number, change: Partial<Resolution>) =>
     updateEntries((prev) =>
@@ -98,6 +118,7 @@ export function Home() {
 
   const sendVoice = (clip: Blob) => {
     const earlier = earlierFrom(entries);
+    setTyping(false);
     start(
       ui.voiceSending,
       async (id) => {
@@ -111,7 +132,13 @@ export function Home() {
 
   const onMicProblem = (p: MicProblem) => {
     setHint(problemText[p]);
-    if (p !== "short") input.current?.focus();
+    if (p === "blocked" || p === "missing") openKeyboard();
+  };
+
+  const openKeyboard = () => {
+    setTyping(true);
+    // After the text box is shown.
+    requestAnimationFrame(() => input.current?.focus());
   };
 
   const onSubmit = (e: FormEvent) => {
@@ -151,85 +178,136 @@ export function Home() {
       .catch((err: unknown) => resolve(entry.id, { undo: { state: "failed", failure: failureText(err) } }));
   };
 
-  const showMic = !noMic && text.trim() === "";
   const notice = hint ?? noMic;
+  const showSmallMic = voiceOk && text.trim() === "";
+  const bigMicLabel = rec ? (rec.cancelling ? ui.releaseToCancel : ui.releaseToSend) : ui.holdToSpeak;
 
   return (
-    <div className="flex min-h-0 flex-1">
+    <div className="flex flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex-1 overflow-y-auto">
-          <div className="mx-auto flex min-h-full max-w-3xl flex-col px-4 py-5 lg:px-8">
-            {entries.length === 0 && <EmptyState typing={Boolean(noMic)} onTry={send} />}
-            <ul className="flex flex-col gap-6" aria-live="polite">
-              {entries.map((e) => (
-                <ReplyCard
-                  key={e.id}
-                  entry={e}
-                  onYes={(en) => answer(en, true)}
-                  onNo={(en) => answer(en, false)}
-                  onUndo={undo}
-                  onRetry={(en) => start(en.said, en.run, en.voice, en.id)}
-                  onSpeak={(r: Reply) => void speakReply(r)}
-                />
-              ))}
-            </ul>
-            <div ref={listEnd} />
-          </div>
+        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-5 px-4 py-4 lg:px-8 lg:py-6">
+          <TodayStrip onAsk={send} />
+          {entries.length === 0 && <EmptyState typing={!voiceOk} onTry={send} />}
+          <ul className="flex flex-col gap-5" aria-live="polite">
+            {entries.map((e) => (
+              <ReplyCard
+                key={e.id}
+                entry={e}
+                onYes={(en) => answer(en, true)}
+                onNo={(en) => answer(en, false)}
+                onUndo={undo}
+                onRetry={(en) => start(en.said, en.run, en.voice, en.id)}
+                onSpeak={(r: Reply) => void speakReply(r)}
+              />
+            ))}
+          </ul>
         </div>
 
-        <div className="border-t border-line bg-paper">
-          <div className="mx-auto max-w-3xl px-3 pt-2 pb-3 lg:px-8">
-            {notice && (
-              <p className="px-1 pb-2 text-muted" role="status">
+        {/* Sticks above the bottom tabs (or the screen edge while typing) as the page scrolls. */}
+        <div
+          className={`sticky bottom-(--tabs-h) z-20 bg-paper shadow-[0_-1px_0_var(--color-line)] ${
+            rec ? (rec.cancelling ? "border-t-3 border-muted" : "border-t-3 border-danger") : ""
+          }`}
+        >
+          <div className="mx-auto max-w-3xl px-4 pt-3 pb-2.5 lg:px-8">
+            {notice && !rec && (
+              <p className="pb-2 text-center text-muted lg:text-left" role="status">
                 {notice}
               </p>
             )}
-            <form onSubmit={onSubmit} className="flex items-center gap-3">
-              {recordingMs !== null ? (
-                <p className="flex min-h-14 flex-1 items-center gap-3 rounded-2xl bg-danger-bg px-4 text-lg font-semibold text-danger">
-                  <span aria-hidden="true" className="size-3 animate-pulse rounded-full bg-danger" />
-                  <span className="num text-xl">
-                    {clock(recordingMs)} / {clock(maxClipMs)}
-                  </span>
-                  <span className="truncate font-normal">
-                    {ui.listening} · {ui.releaseToSend}
-                  </span>
-                </p>
+            {rec && <Listening rec={rec} />}
+
+            {/* Phones and tablets: the big mic in the middle, the keyboard beside it. */}
+            <div
+              className={`${voiceLayout ? "grid" : "hidden"} grid-cols-[3.5rem_minmax(0,1fr)_3.5rem] items-center lg:hidden`}
+            >
+              {rec ? (
+                <span />
               ) : (
-                <div className="relative flex min-w-0 flex-1">
-                  <label htmlFor="command" className="sr-only">
-                    {ui.inputLabel}
-                  </label>
-                  <input
-                    id="command"
-                    ref={input}
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    placeholder={ui.inputPlaceholder}
-                    autoComplete="off"
-                    enterKeyHint="send"
-                    className="min-h-14 w-full rounded-2xl border-2 border-line-strong bg-paper pr-14 pl-4 text-lg placeholder:text-muted focus:border-ink focus:outline-none"
-                  />
-                  {!showMic && (
-                    <button
-                      type="submit"
-                      aria-label={ui.send}
-                      className="absolute top-1/2 right-1.5 flex size-11 -translate-y-1/2 items-center justify-center rounded-xl bg-ink text-white"
-                    >
-                      <SendIcon className="size-5" />
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={openKeyboard}
+                  aria-label={ui.typeInstead}
+                  className="flex size-14 items-center justify-center rounded-2xl bg-tint"
+                >
+                  <KeyboardIcon className="size-7" />
+                </button>
               )}
-              {showMic && <MicButton onClip={sendVoice} onProblem={onMicProblem} onRecording={setRecordingMs} />}
+              <div className="flex flex-col items-center gap-1.5">
+                <MicButton size="lg" onClip={sendVoice} onProblem={onMicProblem} onRecording={setRec} />
+                <span className={`text-sm font-semibold ${rec ? "text-ink" : "text-muted"}`}>{bigMicLabel}</span>
+              </div>
+              <span />
+            </div>
+
+            {/* Typing: the text box with Send, and the mic beside it. Always shown on laptops. */}
+            <form onSubmit={onSubmit} className={`${voiceLayout ? "hidden" : "flex"} items-center gap-3 lg:flex`}>
+              <div className={`relative min-w-0 flex-1 ${rec ? "invisible" : ""}`}>
+                <label htmlFor="command" className="sr-only">
+                  {ui.inputLabel}
+                </label>
+                <input
+                  id="command"
+                  ref={input}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder={ui.inputPlaceholder}
+                  autoComplete="off"
+                  enterKeyHint="send"
+                  className="field min-h-14 rounded-2xl pr-14 pl-4"
+                />
+                {!showSmallMic && (
+                  <button
+                    type="submit"
+                    aria-label={ui.send}
+                    className="absolute top-1/2 right-1.5 flex size-11 -translate-y-1/2 items-center justify-center rounded-xl bg-ink text-white"
+                  >
+                    <SendIcon className="size-5" />
+                  </button>
+                )}
+              </div>
+              {showSmallMic && (
+                <MicButton size="md" onClip={sendVoice} onProblem={onMicProblem} onRecording={setRec} />
+              )}
             </form>
           </div>
         </div>
       </div>
 
-      <div className="hidden w-96 shrink-0 xl:flex xl:flex-col">
-        <AttentionPanel />
+      <div className="hidden w-96 shrink-0 xl:block">
+        <div className="sticky top-0 flex h-dvh flex-col">
+          <AttentionPanel />
+        </div>
       </div>
+    </div>
+  );
+}
+
+/** The listening panel above the mic: status, timer, a live level meter and how to send or cancel. */
+function Listening({ rec }: { rec: RecordingState }) {
+  const tone = rec.cancelling ? "text-muted" : "text-danger";
+  const bar = rec.cancelling ? "bg-muted" : "bg-danger";
+  return (
+    <div className="flex flex-col items-center gap-2 pb-3" role="status">
+      <div className="flex w-full items-center justify-between">
+        <span className={`flex items-center gap-2 font-bold ${tone}`}>
+          <span aria-hidden="true" className={`size-3 rounded-full ${bar} ${rec.cancelling ? "" : "animate-pulse"}`} />
+          {rec.cancelling ? ui.releaseToCancel : ui.listening}
+        </span>
+        <span className="num text-xl font-bold">
+          {clock(rec.ms)} <span className="text-muted">/ {clock(maxClipMs)}</span>
+        </span>
+      </div>
+      <div aria-hidden="true" className="flex h-12 items-center gap-1.5">
+        {meterShape.map((share, i) => (
+          <span
+            key={i}
+            className={`w-2 rounded-full transition-[height] duration-75 ${bar}`}
+            style={{ height: meterMinPx + rec.level * share * (meterMaxPx - meterMinPx) }}
+          />
+        ))}
+      </div>
+      {!rec.cancelling && <p className="text-sm text-muted">{ui.slideToCancel}</p>}
     </div>
   );
 }
@@ -237,25 +315,30 @@ export function Home() {
 /** First screen: how to start, in one line, and commands to try. */
 function EmptyState({ typing, onTry }: { typing: boolean; onTry: (s: string) => void }) {
   return (
-    <section className="my-auto flex flex-col items-center py-8 text-center">
-      <h1 className="max-w-md font-display text-3xl leading-tight font-bold sm:text-4xl">
-        {typing ? ui.emptyTitleTyping : ui.emptyTitle}
-      </h1>
-      <p className="mt-2 max-w-md text-lg text-muted">{ui.emptyHint}</p>
-      <p className="mt-8 font-semibold">{ui.tryThese}</p>
-      <ul className="mt-3 flex max-w-xl flex-wrap justify-center gap-2">
-        {ui.examples.map((ex) => (
-          <li key={ex}>
-            <button
-              type="button"
-              onClick={() => onTry(ex)}
-              className="min-h-12 rounded-full border-2 border-line-strong bg-paper px-4 font-medium hover:border-ink"
-            >
-              {ex}
-            </button>
-          </li>
-        ))}
-      </ul>
+    <section className="flex flex-col gap-5 py-2">
+      <div>
+        <h1 className="font-display text-3xl leading-tight font-bold text-balance">
+          {typing ? ui.emptyTitleTyping : ui.emptyTitle}
+        </h1>
+        <p className="mt-1 text-muted">{ui.emptyHint}</p>
+      </div>
+      <div>
+        <p className="mb-2 text-sm font-semibold text-muted">{ui.tryThese}</p>
+        <ul className="surface divide-y divide-line overflow-hidden">
+          {ui.examples.map((ex) => (
+            <li key={ex}>
+              <button
+                type="button"
+                onClick={() => onTry(ex)}
+                className="flex min-h-14 w-full items-center justify-between gap-3 px-4 text-left hover:bg-canvas"
+              >
+                {ex}
+                <ChevronRightIcon className="size-5 shrink-0 text-muted" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
     </section>
   );
 }

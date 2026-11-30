@@ -18,16 +18,28 @@ export const ui = {
   helperMode: "Helper mode",
 
   inputLabel: "Type a command",
-  inputPlaceholder: "Type, or hold the mic…",
+  inputPlaceholder: "Type what happened…",
   send: "Send",
-  emptyTitle: "Hold the yellow mic below and speak",
+  emptyTitle: "Hold the mic and speak",
   emptyTitleTyping: "Type what happened in the shop",
   emptyHint: "Hindi, English or both. Nothing is saved until you tap Yes.",
-  tryThese: "Or tap one to try:",
+  tryThese: "Or tap one to try",
   micLabel: "Hold to speak a command",
+  holdToSpeak: "Hold to speak",
+  typeInstead: "Type instead",
+  speakInstead: "Speak instead",
   listening: "Listening",
   releaseToSend: "Let go to send",
-  voiceSending: "Sending voice…",
+  slideToCancel: "Slide away to cancel",
+  releaseToCancel: "Let go to cancel",
+  voiceCancelled: "Cancelled. Nothing was sent.",
+  voiceSending: "Voice note",
+  understanding: "Understanding…",
+  todayMoney: "sold today",
+  todayLow: "running low",
+  todayExpiring: "expiring",
+  askLow: "Kya khatam hone wala hai?",
+  askExpiring: "Kya expire hone wala hai?",
   voiceNothing: "(nothing heard)",
   spoken: "spoken",
   playReply: "Play reply",
@@ -61,7 +73,7 @@ export const ui = {
   checkNot: (n: string) => `not ${n}`,
   saved: "Saved",
   undo: "Undo",
-  undoLeft: (min: number) => (min <= 1 ? "Undo (under a minute left)" : `Undo (${min} min left)`),
+  undoLeft: (min: number) => (min <= 1 ? "under a minute left" : `${min} min left`),
   undoing: "Undoing…",
   undone: "Undone",
 
@@ -70,6 +82,7 @@ export const ui = {
   sectionExpiring: "Expiring",
   sectionOrder: "To order",
   sectionDead: "Not selling",
+  notOnBell: "(not counted on the bell)",
   close: "Close",
   insightsNone: "Nothing needs attention right now.",
 
@@ -87,8 +100,19 @@ export const ui = {
   lowAt: "Low-stock level",
   expiry: "Expiry date",
   perDay: (n: string, unit: string) => `Sells about ${n} ${unit} a day`,
+  perDayShort: (n: string, unit?: string) => (unit ? `${n} ${unit} a day` : `${n} a day`),
+  ratePer: (price: string, unit: string) => `${price} a ${unit}`,
   notSelling: "No sales in the last 2 weeks",
-  batches: "Batches",
+  notSellingShort: "no sales in 2 weeks",
+  canSell: "you can sell",
+  sells: "Sells",
+  batches: "Batches, in selling order",
+  filterLabel: "Show",
+  filterAll: "All",
+  filterLow: "Low",
+  filterExpiring: "Expiring",
+  filterDead: "Not selling",
+  ownerOnlyShort: "Only the owner can edit products.",
   noBatches: "No stock.",
   noExpiry: "No expiry",
   expired: "Expired",
@@ -97,7 +121,7 @@ export const ui = {
   expiredAgo: (days: number) => (days === 1 ? "Expired yesterday" : `Expired ${days} days ago`),
   low: "Low",
   edit: "Edit",
-  editDefaults: "Edit prices and level",
+  editDefaults: "Edit prices and low-stock level",
   editBatch: "Edit batch",
   save: "Save",
   cancel: "Cancel",
@@ -106,9 +130,9 @@ export const ui = {
   loading: "Loading…",
   loadFailed: "Couldn't load.",
 
-  countBannerTitle: (n: number) => (n === 1 ? "Weekly count: 1 fast seller" : `Weekly count: ${n} fast sellers`),
-  countBannerText: "Count them on the shelf so stock stays right. It takes a few minutes.",
-  countStart: "Start counting",
+  countBannerTitle: "Weekly count",
+  countBannerText: (n: number) => (n === 1 ? "1 fast seller to check" : `${n} fast sellers to check`),
+  countStart: "Start",
   countTitle: "Weekly count",
   countIntro:
     "These sell fastest, so they drift most from missed sales. Count each on the shelf, expired ones included, and enter the number.",
@@ -126,7 +150,7 @@ export const ui = {
   moneyIn: "Money in",
   profit: "Profit",
   lossOnSales: "Loss on sales",
-  profitSub: "Sales minus what the goods cost",
+  profitSub: "Sales minus cost",
   loss: "Thrown away",
   salesCount: (n: number) => (n === 1 ? "1 sale" : `${n} sales`),
   salesAndDeliveries: (sales: number, deliveries: number) =>
@@ -137,6 +161,7 @@ export const ui = {
   noMovements: "Nothing recorded today yet. Sales and deliveries you confirm show up here.",
   by: (role: string) => `by ${role}`,
   perUnit: (price: string, unit: string) => `${price} per ${unit}`,
+  undoneTag: "undone",
 
   settingsTitle: "Settings",
   replyLanguageTitle: "Reply language",
@@ -188,9 +213,20 @@ export const movementLabel: Record<MovementKind, string> = {
   sale: "Sold",
   received: "Received",
   discard: "Removed",
-  edit: "Recount",
+  edit: "Counted",
   undo: "Undo",
 };
+
+/** A count with its unit, e.g. "1 packet", "48 packets", "2.5 kg". */
+export function amountText(n: number, u: Unit): string {
+  return `${qty(n)} ${unitText(n, u)}`;
+}
+
+/** The unit word for an amount: "packets" for 48, "packet" for 1, "kg" always. */
+export function unitText(n: number, u: Unit): string {
+  const counted = u === "packet" || u === "piece";
+  return `${unitLabel[u]}${counted && n !== 1 ? "s" : ""}`;
+}
 
 /** Loose goods (kg, L) have a shop rate instead of a printed MRP. */
 export function isLoose(u: Unit): boolean {

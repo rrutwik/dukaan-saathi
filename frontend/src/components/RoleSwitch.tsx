@@ -16,7 +16,7 @@ export function RoleSwitch({ wide = false }: { wide?: boolean }) {
     <div
       role="radiogroup"
       aria-label={ui.roleLabel}
-      className={`grid grid-cols-2 rounded-xl bg-black/20 p-1 ${wide ? "w-full" : ""}`}
+      className={`grid grid-cols-2 rounded-xl bg-black/20 ${wide ? "w-full p-1" : "p-0.5"}`}
     >
       {options.map((o) => (
         <button
@@ -25,7 +25,7 @@ export function RoleSwitch({ wide = false }: { wide?: boolean }) {
           role="radio"
           aria-checked={role === o.role}
           onClick={() => setRole(o.role)}
-          className={`min-h-12 rounded-lg px-3 font-semibold transition-colors ${
+          className={`rounded-lg px-2.5 font-semibold transition-colors sm:px-3 ${wide ? "min-h-12" : "min-h-11"} ${
             role === o.role ? `bg-paper shadow-sm ${selectedText[o.role]}` : "text-brand-ink/90 hover:bg-white/10"
           }`}
         >

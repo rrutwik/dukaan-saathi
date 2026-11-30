@@ -1,21 +1,29 @@
 @import "tailwindcss";
 
 /* 1rem = 18px, so every text size starts at the 18px minimum; min-h-14
-   (63px) clears the 56px button minimum.
+   (63px) clears the 56px button minimum. Only tab labels, badges and
+   timestamps go smaller (text-sm, 15–16px).
 
    Colour has one job each: green is the Owner, indigo the Helper, turmeric
    yellow only the mic (the one thing to press), red only problems, amber
-   only "check this before saving". */
+   only "check this before saving". Everything else is neutral.
+
+   Surfaces are set apart by a soft shadow, not borders. Type has three
+   levels: regular sentences, semibold names and labels, bold numbers. */
 @theme {
   --font-sans: "Mukta", "Noto Sans Devanagari", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-display: "Baloo 2", "Mukta", system-ui, sans-serif;
 
+  --text-sm: 0.85rem; /* 15.3px: tab labels, badges, timestamps only */
+  --text-sm--line-height: 1.35;
+
   --color-ink: #17241e;
-  --color-muted: #4a5a52;
+  --color-muted: #5d6b64; /* 5.1:1 on canvas, 5.6:1 on paper */
   --color-paper: #ffffff;
-  --color-canvas: #edf1ec;
-  --color-line: #d3dbd5;
-  --color-line-strong: #9fb0a6;
+  --color-canvas: #f6f4ef;
+  --color-tint: #efede7; /* tonal buttons and quiet fills */
+  --color-line: #ece9e2; /* thin dividers only */
+  --color-field: #7d8a83; /* input edges, 3.6:1 on paper */
 
   --color-brand: #1e5b43; /* Owner */
   --color-brand-soft: #e3efe8;
@@ -24,7 +32,7 @@
   --color-helper-soft: #e6e9f8;
 
   --color-mic: #f4b400; /* turmeric: the mic only */
-  --color-mic-deep: #b88400;
+  --color-mic-deep: #b88400; /* the mic's ring, 3.3:1 on paper */
 
   --color-confirm: #8a5300;
   --color-confirm-bg: #fff4d6;
@@ -37,10 +45,142 @@
   --color-ok: #1e6b3f;
   --color-ok-bg: #e4f3e9;
   --color-low: #b42318;
+
+  --shadow-card: 0 1px 2px rgb(23 36 30 / 0.06), 0 4px 12px rgb(23 36 30 / 0.06);
+  --shadow-sheet: 0 -12px 32px rgb(23 36 30 / 0.18);
+
+  --animate-rise: rise 180ms ease-out;
+  --animate-sheet-up: sheet-up 220ms ease-out;
+  --animate-sheet-in: sheet-in 220ms ease-out;
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+  @keyframes sheet-up {
+    from {
+      transform: translateY(100%);
+    }
+  }
+  @keyframes sheet-in {
+    from {
+      transform: translateX(100%);
+    }
+  }
+}
+
+/* Shared building blocks, so pages don't repeat long class lists. */
+@utility surface {
+  background-color: var(--color-paper);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--shadow-card);
+}
+
+@utility btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 3.5rem;
+  padding-inline: 1.25rem;
+  border-radius: var(--radius-2xl);
+  font-weight: 700;
+  color: var(--color-white);
+  background-color: var(--color-ink);
+  &:disabled {
+    opacity: 0.6;
+  }
+}
+
+@utility btn-tonal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 3.5rem;
+  padding-inline: 1.25rem;
+  border-radius: var(--radius-2xl);
+  font-weight: 700;
+  color: var(--color-ink);
+  background-color: var(--color-tint);
+  &:hover {
+    background-color: color-mix(in srgb, var(--color-tint), var(--color-ink) 6%);
+  }
+  &:disabled {
+    opacity: 0.6;
+  }
+}
+
+@utility field {
+  width: 100%;
+  min-height: 3.25rem;
+  padding-inline: 0.85rem;
+  border: 1.5px solid var(--color-field);
+  border-radius: var(--radius-xl);
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  font-size: var(--text-lg);
+  &::placeholder {
+    color: var(--color-muted);
+  }
+  &:focus {
+    outline: none;
+    border-color: var(--color-ink);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-mic) 45%, transparent);
+  }
+}
+
+@utility pill {
+  display: inline-block;
+  padding-inline: 0.45rem;
+  border-radius: 0.6rem;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* The page scrolls as a whole, which is what scrolls smoothly on phones.
+   --header-h is the sticky mode header, --tabs-h the fixed bottom tabs
+   (both 0 from lg, where the sidebar takes over). */
+:root {
+  --header-h: calc(3.5rem + env(safe-area-inset-top));
+  --tabs-h: calc(4rem + 1px + env(safe-area-inset-bottom));
+}
+
+@media (width >= 64rem) {
+  :root {
+    --header-h: 0px;
+    --tabs-h: 0px;
+  }
+}
+
+/* While the command box has the keyboard, the tabs step aside so the box
+   sits right above the keyboard. */
+:root:has(#command:focus) {
+  --tabs-h: 0px;
+}
+
+:root:has(#command:focus) .bottom-tabs {
+  display: none;
 }
 
 html {
   font-size: 112.5%;
+}
+
+/* No double-tap zoom delay on taps. In the base layer so a utility such as
+   the mic's touch-none still wins. */
+@layer base {
+  a,
+  button,
+  input,
+  select,
+  label {
+    touch-action: manipulation;
+  }
 }
 
 body {

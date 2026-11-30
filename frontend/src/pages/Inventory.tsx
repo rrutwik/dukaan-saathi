@@ -1,17 +1,14 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link } from "react-router";
-import { useProducts, useRecount, useUpdateBatch, useUpdateProduct } from "../api/hooks";
-import type { Batch, Product, Unit } from "../api/types";
-import { ClipboardIcon } from "../components/Icons";
+import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router";
+import { useProducts, useRecount } from "../api/hooks";
+import type { Product } from "../api/types";
+import { ClipboardIcon, SearchIcon } from "../components/Icons";
+import { ProductSheet, soonDays } from "../components/ProductSheet";
 import { useRole } from "../role";
-import { isLoose, qty, rupees, ui, unitLabel } from "../strings";
+import { isLoose, qty, rupees, ui, unitLabel, unitText } from "../strings";
 
 // searchDelayMs waits for typing to pause before searching.
 const searchDelayMs = 250;
-// soonDays: a batch expiring within this many days gets an amber badge.
-const soonDays = 7;
-// paisePerRupee converts form rupees to API paise.
-const paisePerRupee = 100;
 
 function useDebounced(value: string, delayMs: number): string {
   const [debounced, setDebounced] = useState(value);
@@ -22,61 +19,126 @@ function useDebounced(value: string, delayMs: number): string {
   return debounced;
 }
 
-/** Which form is open: a product's defaults or one batch. */
-type Editing = { kind: "product" | "batch"; id: number } | null;
+/** The filter chips. The choice and the search live in the URL (?filter=, ?q=), so links can open them. */
+type Filter = "all" | "low" | "expiring" | "dead";
+
+const filters: { id: Filter; label: string; tone: string }[] = [
+  { id: "all", label: ui.filterAll, tone: "" },
+  { id: "low", label: ui.filterLow, tone: "text-low" },
+  { id: "expiring", label: ui.filterExpiring, tone: "text-warn" },
+  { id: "dead", label: ui.filterDead, tone: "" },
+];
+
+function asFilter(v: string | null): Filter {
+  return filters.some((f) => f.id === v) ? (v as Filter) : "all";
+}
+
+/** A batch has expired, or one expires within soonDays. */
+function expiring(p: Product): boolean {
+  return p.batches.some((b) => b.expired || (b.days_to_expiry !== undefined && b.days_to_expiry <= soonDays));
+}
+
+function matches(p: Product, f: Filter): boolean {
+  switch (f) {
+    case "low":
+      return p.low;
+    case "expiring":
+      return expiring(p);
+    case "dead":
+      return p.per_day === 0;
+    default:
+      return true;
+  }
+}
 
 export function Inventory() {
-  const [query, setQuery] = useState("");
+  const [params, setParams] = useSearchParams();
+  const query = params.get("q") ?? "";
+  const filter = asFilter(params.get("filter"));
   const q = useDebounced(query.trim(), searchDelayMs);
   const products = useProducts(q);
   const role = useRole();
   const isOwner = role === "owner";
-  const [editing, setEditing] = useState<Editing>(null);
+  const [openId, setOpenId] = useState<number | null>(null);
+
+  const set = (key: "q" | "filter", value: string) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (value === "" || (key === "filter" && value === "all")) next.delete(key);
+        else next.set(key, value);
+        return next;
+      },
+      { replace: true },
+    );
+
+  const all = products.data ?? [];
+  const shown = all.filter((p) => matches(p, filter));
+  const open = all.find((p) => p.id === openId);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="border-b border-line bg-paper">
-        <div className="mx-auto max-w-6xl px-4 py-3 lg:px-8">
-          <label htmlFor="search" className="sr-only">
-            {ui.searchLabel}
+    <div>
+      {/* The search and filters stay under the header while the list scrolls. */}
+      <div className="sticky top-(--header-h) z-20 bg-paper/95 shadow-[0_1px_0_var(--color-line)] backdrop-blur">
+        <div className="mx-auto flex max-w-3xl flex-col gap-2.5 px-4 py-3 lg:px-8">
+          <label htmlFor="search" className="relative block">
+            <span className="sr-only">{ui.searchLabel}</span>
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-3.5 size-5.5 -translate-y-1/2 text-muted" />
+            <input
+              id="search"
+              type="search"
+              value={query}
+              onChange={(e) => set("q", e.target.value)}
+              placeholder={ui.searchPlaceholder}
+              autoComplete="off"
+              className="field min-h-14 rounded-2xl pl-11"
+            />
           </label>
-          <input
-            id="search"
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={ui.searchPlaceholder}
-            autoComplete="off"
-            className="min-h-14 w-full rounded-2xl border-2 border-line-strong bg-paper px-4 text-lg placeholder:text-muted focus:border-ink focus:outline-none"
-          />
-          {!isOwner && <p className="mt-2 text-muted">{ui.ownerOnly}</p>}
+          <div role="group" aria-label={ui.filterLabel} className="flex flex-wrap gap-2">
+            {filters.map((f) => {
+              const on = filter === f.id;
+              const n = all.filter((p) => matches(p, f.id)).length;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => set("filter", f.id)}
+                  className={`min-h-11 rounded-full px-3.5 font-semibold ${on ? "bg-ink text-white" : "bg-tint text-ink"}`}
+                >
+                  {f.label}{" "}
+                  <span className={on ? "font-normal opacity-80" : `font-bold ${n > 0 ? f.tone || "text-muted" : "text-muted"}`}>
+                    {n}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-6xl px-4 py-4 lg:px-8">
-          {isOwner && q === "" && <CountBanner />}
-          {products.isPending && <p className="text-muted">{ui.loading}</p>}
-          {products.isError && (
-            <div className="rounded-2xl border border-danger bg-danger-bg p-4" role="alert">
-              <p className="font-semibold text-danger">{ui.loadFailed}</p>
-              <button
-                type="button"
-                onClick={() => products.refetch()}
-                className="mt-3 min-h-12 rounded-xl border-2 border-danger bg-paper px-5 font-semibold text-danger"
-              >
-                {ui.retry}
-              </button>
-            </div>
-          )}
-          {products.data?.length === 0 && <p className="text-muted">{ui.noResults}</p>}
-          <ul className="grid items-start gap-3 md:grid-cols-2 2xl:grid-cols-3">
-            {products.data?.map((p) => (
-              <ProductCard key={p.id} product={p} isOwner={isOwner} editing={editing} setEditing={setEditing} />
+      <div className="mx-auto flex max-w-3xl flex-col gap-3 px-4 py-4 lg:px-8">
+        {isOwner && q === "" && filter === "all" && <CountBanner />}
+        {products.isPending && <p className="text-muted">{ui.loading}</p>}
+        {products.isError && (
+          <div className="surface p-4" role="alert">
+            <p className="font-semibold text-danger">{ui.loadFailed}</p>
+            <button type="button" onClick={() => products.refetch()} className="btn-tonal mt-3 min-h-12">
+              {ui.retry}
+            </button>
+          </div>
+        )}
+        {products.data && shown.length === 0 && <p className="text-muted">{ui.noResults}</p>}
+        {shown.length > 0 && (
+          <ul className="surface divide-y divide-line overflow-hidden">
+            {shown.map((p) => (
+              <ProductRow key={p.id} product={p} onOpen={() => setOpenId(p.id)} />
             ))}
           </ul>
-        </div>
+        )}
       </div>
+
+      {open && <ProductSheet product={open} isOwner={isOwner} onClose={() => setOpenId(null)} />}
     </div>
   );
 }
@@ -87,294 +149,57 @@ function CountBanner() {
   const n = due.data?.length ?? 0;
   if (n === 0) return null;
   return (
-    <section className="mb-4 flex flex-col gap-3 rounded-2xl border border-l-4 border-line border-l-warn bg-paper p-4 sm:flex-row sm:items-center">
-      <ClipboardIcon className="hidden size-8 shrink-0 text-warn sm:block" />
-      <div className="min-w-0 flex-1">
-        <h2 className="text-lg font-bold">{ui.countBannerTitle(n)}</h2>
-        <p className="text-muted">{ui.countBannerText}</p>
-      </div>
-      <Link
-        to="/inventory/count"
-        className="flex min-h-12 shrink-0 items-center justify-center rounded-xl bg-ink px-5 font-semibold text-white"
-      >
+    <section className="flex items-center gap-3 rounded-2xl bg-warn-bg py-2.5 pr-2.5 pl-3.5">
+      <ClipboardIcon className="size-6 shrink-0 text-warn" />
+      <p className="min-w-0 flex-1 leading-tight">
+        <span className="block font-semibold">{ui.countBannerTitle}</span>
+        <span className="block text-muted">{ui.countBannerText(n)}</span>
+      </p>
+      <Link to="/inventory/count" className="btn-primary min-h-12 shrink-0 px-4">
         {ui.countStart}
       </Link>
     </section>
   );
 }
 
-interface CardProps {
-  product: Product;
-  isOwner: boolean;
-  editing: Editing;
-  setEditing: (e: Editing) => void;
-}
-
-function ProductCard({ product: p, isOwner, editing, setEditing }: CardProps) {
-  const unit = unitLabel[p.unit];
+/** The one status a row shows, most important first: low, expired stock, expiring soon. */
+function Status({ product: p }: { product: Product }) {
+  if (p.low) return <span className="pill bg-danger text-white">{ui.low}</span>;
   const expired = p.stock - p.sellable;
-  const editingDefaults = editing?.kind === "product" && editing.id === p.id;
-  const done = () => setEditing(null);
-
-  return (
-    <li className={`rounded-2xl border bg-paper p-4 ${p.low ? "border-l-4 border-line border-l-low" : "border-line"}`}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-lg leading-tight font-bold">{p.name}</h2>
-          {p.name_hi && <p className="text-muted">{p.name_hi}</p>}
-        </div>
-        <div className="shrink-0 text-right">
-          <p className={`num text-3xl font-bold ${p.low ? "text-low" : ""}`}>
-            {qty(p.sellable)} <span className="font-sans text-lg font-semibold">{unit}</span>
-          </p>
-          <div className="mt-1 flex justify-end gap-1.5">
-            {p.low && <span className="rounded-full bg-danger px-2.5 text-[0.85rem] font-semibold text-white">{ui.low}</span>}
-            {expired > 0 && (
-              <span className="rounded-full bg-danger-bg px-2.5 text-[0.85rem] font-semibold text-danger">
-                {ui.expiredExtra(qty(expired))}
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <dl className="mt-2 flex flex-wrap gap-x-4 text-muted">
-        <div className="flex gap-1">
-          <dt>{isLoose(p.unit) ? ui.rateShort : ui.mrpShort}</dt>
-          <dd className="font-semibold text-ink">
-            {rupees(p.mrp_paise)}/{unit}
-          </dd>
-        </div>
-        {isOwner && (
-          <div className="flex gap-1">
-            <dt>{ui.costShort}</dt>
-            <dd className="font-semibold text-ink">{rupees(p.cost_paise)}</dd>
-          </div>
-        )}
-      </dl>
-      <p className="text-muted">{p.per_day > 0 ? ui.perDay(qty(p.per_day), unit) : ui.notSelling}</p>
-
-      <h3 className="mt-3 mb-1 font-semibold">{ui.batches}</h3>
-      {p.batches.length === 0 ? (
-        <p className="text-muted">{ui.noBatches}</p>
-      ) : (
-        <ul className="divide-y divide-line rounded-xl border border-line">
-          {p.batches.map((b) => (
-            <BatchRow
-              key={b.id}
-              batch={b}
-              unit={p.unit}
-              isOwner={isOwner}
-              editing={editing?.kind === "batch" && editing.id === b.id}
-              onEdit={() => setEditing({ kind: "batch", id: b.id })}
-              onDone={done}
-            />
-          ))}
-        </ul>
-      )}
-
-      {editingDefaults ? (
-        <DefaultsForm product={p} onDone={done} />
-      ) : (
-        isOwner && (
-          <button
-            type="button"
-            onClick={() => setEditing({ kind: "product", id: p.id })}
-            className="mt-3 min-h-12 w-full rounded-xl border-2 border-line-strong font-semibold hover:bg-canvas"
-          >
-            {ui.editDefaults}
-          </button>
-        )
-      )}
-    </li>
-  );
-}
-
-function formatDate(iso: string): string {
-  return new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-}
-
-function ExpiryBadge({ batch: b }: { batch: Batch }) {
-  if (!b.expires_on || b.days_to_expiry === undefined) {
-    return <span className="text-muted">{ui.noExpiry}</span>;
+  if (expired > 0) return <span className="pill bg-danger-bg text-danger">{ui.expiredExtra(qty(expired))}</span>;
+  const soonest = p.batches.find((b) => !b.expired && b.days_to_expiry !== undefined && b.days_to_expiry <= soonDays);
+  if (soonest?.days_to_expiry !== undefined) {
+    return <span className="pill bg-warn-bg text-warn">{ui.expiresIn(soonest.days_to_expiry)}</span>;
   }
-  const days = b.days_to_expiry;
-  if (b.expired) {
-    return (
-      <span className="rounded-full bg-danger px-2.5 font-semibold text-white">{ui.expiredAgo(-days)}</span>
-    );
-  }
-  const soon = days <= soonDays;
-  return (
-    <span className={soon ? "rounded-full bg-warn-bg px-2.5 font-semibold text-warn" : "text-muted"}>
-      {soon ? ui.expiresIn(days) : formatDate(b.expires_on)}
-    </span>
-  );
+  return null;
 }
 
-interface BatchRowProps {
-  batch: Batch;
-  unit: Unit;
-  isOwner: boolean;
-  editing: boolean;
-  onEdit: () => void;
-  onDone: () => void;
-}
-
-function BatchRow({ batch: b, unit, isOwner, editing, onEdit, onDone }: BatchRowProps) {
+function ProductRow({ product: p, onOpen }: { product: Product; onOpen: () => void }) {
+  const loose = isLoose(p.unit);
+  const unit = unitLabel[p.unit];
+  const price = loose ? ui.ratePer(rupees(p.mrp_paise), unit) : `${ui.mrpShort} ${rupees(p.mrp_paise)}`;
+  const speed = p.per_day > 0 ? ui.perDayShort(qty(p.per_day), loose ? unit : undefined) : ui.notSellingShort;
   return (
-    <li className={`px-3 py-2 ${b.expired ? "bg-danger-bg/60" : ""}`}>
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <span className="font-semibold tabular-nums">
-          {qty(b.qty)} {unitLabel[unit]}
-          {!isLoose(unit) && (
-            <span className="ml-2 font-normal text-muted">
-              {ui.mrpShort} {rupees(b.mrp_paise)}
-            </span>
-          )}
+    <li>
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex min-h-17 w-full items-center gap-3 py-2.5 pr-3.5 pl-4 text-left hover:bg-canvas/60"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">{p.name}</span>
+          <span className="block text-muted">
+            {price} · {speed}
+          </span>
         </span>
-        <div className="flex items-center gap-2">
-          <ExpiryBadge batch={b} />
-          {isOwner && !editing && (
-            <button
-              type="button"
-              onClick={onEdit}
-              aria-label={ui.editBatch}
-              className="min-h-11 rounded-lg px-3 font-semibold text-brand underline-offset-4 hover:underline"
-            >
-              {ui.edit}
-            </button>
-          )}
-        </div>
-      </div>
-      {editing && <BatchForm batch={b} unit={unit} onDone={onDone} />}
+        <span className="flex shrink-0 flex-col items-end gap-0.5">
+          <span>
+            <span className={`num text-2xl font-extrabold ${p.low ? "text-low" : ""}`}>{qty(p.sellable)}</span>{" "}
+            <span className="text-muted">{unitText(p.sellable, p.unit)}</span>
+          </span>
+          <Status product={p} />
+        </span>
+      </button>
     </li>
-  );
-}
-
-const field =
-  "min-h-14 w-full rounded-xl border-2 border-line-strong bg-paper px-3 text-lg tabular-nums focus:border-ink focus:outline-none";
-
-function NumberField(props: { label: string; value: string; onChange: (v: string) => void; step: string }) {
-  return (
-    <label className="flex flex-col gap-1 font-medium">
-      {props.label}
-      <input
-        type="number"
-        inputMode="decimal"
-        min="0"
-        step={props.step}
-        required
-        value={props.value}
-        onChange={(e) => props.onChange(e.target.value)}
-        className={field}
-      />
-    </label>
-  );
-}
-
-function FormButtons({ pending, failed, onDone }: { pending: boolean; failed: boolean; onDone: () => void }) {
-  return (
-    <>
-      {failed && (
-        <p className="font-semibold text-danger sm:col-span-2" role="alert">
-          {ui.saveFailed}
-        </p>
-      )}
-      <div className="grid grid-cols-2 gap-3 sm:col-span-2">
-        <button
-          type="submit"
-          disabled={pending}
-          className="min-h-14 rounded-xl bg-brand font-bold text-brand-ink disabled:opacity-60"
-        >
-          {ui.save}
-        </button>
-        <button type="button" onClick={onDone} className="min-h-14 rounded-xl border-2 border-line-strong font-bold">
-          {ui.cancel}
-        </button>
-      </div>
-    </>
-  );
-}
-
-function Form({ onSubmit, children }: { onSubmit: () => void; children: ReactNode }) {
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    onSubmit();
-  };
-  return (
-    <form onSubmit={submit} className="mt-3 grid gap-3 sm:grid-cols-2">
-      {children}
-    </form>
-  );
-}
-
-const toPaise = (rupeesText: string) => Math.round(Number(rupeesText) * paisePerRupee);
-const qtyStep = (u: Unit) => (isLoose(u) ? "0.001" : "1");
-
-function DefaultsForm({ product: p, onDone }: { product: Product; onDone: () => void }) {
-  const [mrp, setMrp] = useState(String(p.mrp_paise / paisePerRupee));
-  const [cost, setCost] = useState(String(p.cost_paise / paisePerRupee));
-  const [lowAt, setLowAt] = useState(String(p.low_stock_at));
-  const update = useUpdateProduct();
-
-  const save = () =>
-    update.mutate(
-      {
-        id: p.id,
-        update: { mrp_paise: toPaise(mrp), cost_paise: toPaise(cost), low_stock_at: Number(lowAt) },
-      },
-      { onSuccess: onDone },
-    );
-
-  return (
-    <Form onSubmit={save}>
-      <NumberField label={isLoose(p.unit) ? ui.rate : ui.mrp} value={mrp} onChange={setMrp} step="0.01" />
-      <NumberField label={ui.cost} value={cost} onChange={setCost} step="0.01" />
-      <NumberField
-        label={`${ui.lowAt} (${unitLabel[p.unit]})`}
-        value={lowAt}
-        onChange={setLowAt}
-        step={qtyStep(p.unit)}
-      />
-      <FormButtons pending={update.isPending} failed={update.isError} onDone={onDone} />
-    </Form>
-  );
-}
-
-function BatchForm({ batch: b, unit, onDone }: { batch: Batch; unit: Unit; onDone: () => void }) {
-  const [count, setCount] = useState(String(b.qty));
-  const [mrp, setMrp] = useState(String(b.mrp_paise / paisePerRupee));
-  const [cost, setCost] = useState(String(b.cost_paise / paisePerRupee));
-  const [expiry, setExpiry] = useState(b.expires_on);
-  const update = useUpdateBatch();
-  const loose = isLoose(unit);
-
-  const save = () =>
-    update.mutate(
-      {
-        id: b.id,
-        update: {
-          qty: Number(count),
-          // Loose goods share one rate, edited on the product.
-          ...(loose ? {} : { mrp_paise: toPaise(mrp) }),
-          cost_paise: toPaise(cost),
-          expires_on: expiry,
-        },
-      },
-      { onSuccess: onDone },
-    );
-
-  return (
-    <Form onSubmit={save}>
-      <NumberField label={`${ui.stock} (${unitLabel[unit]})`} value={count} onChange={setCount} step={qtyStep(unit)} />
-      {!loose && <NumberField label={ui.mrp} value={mrp} onChange={setMrp} step="0.01" />}
-      <NumberField label={ui.cost} value={cost} onChange={setCost} step="0.01" />
-      <label className="flex flex-col gap-1 font-medium">
-        {ui.expiry}
-        <input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} className={field} />
-      </label>
-      <FormButtons pending={update.isPending} failed={update.isError} onDone={onDone} />
-    </Form>
   );
 }
