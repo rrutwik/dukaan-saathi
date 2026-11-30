@@ -121,7 +121,7 @@ For local development, run `go -C backend run ./cmd/server` (API on :8080) and `
 
 There are no tests. Don't add any unless the owner asks.
 
-**GitHub:** the public repo is `rrutwik/dukan-helper`, with default branch `main`. Workflows in `.github/`:
+**GitHub:** the public repo is `rrutwik/dukaan-saathi` (renamed from `dukan-helper` on 2026-11-30; the old URL redirects), with default branch `main`. Workflows in `.github/`:
 - `ci.yml` checks both apps:
   - **Go:** gofmt, vet, build, govulncheck;
   - **frontend:** `npm ci`, build, `npm audit --audit-level=high`;
