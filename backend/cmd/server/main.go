@@ -35,18 +35,30 @@ const (
 )
 
 func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	if err := run(log); err != nil {
+	cfg := config.Load()
+	out, closeLog, logErr := logWriter(cfg.LogFile)
+	if logErr != nil {
+		// A missing log file is no reason to stay down: stdout still works.
+		out, closeLog = os.Stdout, func() {}
+	}
+	log := slog.New(slog.NewJSONHandler(out, nil))
+	if logErr != nil {
+		log.Warn("log file unavailable; logging to stdout only", "path", cfg.LogFile, "err", logErr)
+	}
+	err := run(cfg, log)
+	if err != nil {
 		log.Error("server stopped", "err", err)
+	}
+	closeLog()
+	if err != nil {
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger) error {
+func run(cfg config.Config, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfg := config.Load()
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return err

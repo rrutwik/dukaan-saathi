@@ -6,6 +6,9 @@ backend/*.db
 backend/*.db-shm
 backend/*.db-wal
 backend/server
+# the app's own log (visitors' IPs and commands)
+logs/
+backend/logs/
 *.MP4
 *.mp4
 # frontend

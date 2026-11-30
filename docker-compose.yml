@@ -8,9 +8,21 @@ services:
     environment:
       ADDR: ":8080"
       DB_PATH: /data/shop.db
+      LOG_FILE: /logs/app.log
     volumes:
       - shopdata:/data
+      # The app's own log lands in the repo's logs/ folder, so rebuilds keep
+      # it. The app runs as a non-root user: create the folder writable first
+      # (mkdir -p logs && chmod 777 logs), or it logs to stdout only.
+      - ./logs:/logs
     restart: unless-stopped
+    # The API logs every request and command (see README, "Logs"); keep at
+    # most 5 files of 10 MB so the disk can't fill.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   web:
     build: ./frontend

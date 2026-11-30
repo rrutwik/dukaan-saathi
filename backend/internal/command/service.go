@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -79,9 +80,48 @@ func (s *Service) Run(ctx context.Context, shopID string, role model.Role, text 
 	today := model.Today(now)
 	in, err := s.Parser.Parse(ctx, text, intent.Context{Today: today, Earlier: earlier})
 	if err != nil {
-		return s.parseFailed(err, w), nil
+		r := s.parseFailed(err, w)
+		s.logCommand(shopID, role, sourceTyped, text, nil, r)
+		return r, nil
 	}
-	return s.answer(ctx, sh, shopID, role, text, in, now)
+	return s.answer(ctx, sh, shopID, role, sourceTyped, text, in, now)
+}
+
+// source is how a command came in, for the log.
+type source string
+
+const (
+	sourceTyped source = "typed"
+	sourceVoice source = "voice"
+)
+
+// logCommand writes one line per command: who sent it, what was said or
+// heard, what the LLM made of it (nil when it couldn't parse) and the reply.
+func (s *Service) logCommand(shopID string, role model.Role, src source, text string, in *intent.Intent, r Reply) {
+	attrs := []any{
+		"shop", shopID,
+		"role", string(role),
+		"source", string(src),
+		"text", text,
+		"reply_kind", string(r.Kind),
+		"reply", r.Display,
+	}
+	if in != nil {
+		steps := make([]string, 0, len(in.Steps))
+		for _, st := range in.Steps {
+			steps = append(steps, strings.TrimSpace(fmt.Sprintf("%s %s %g %s", st.Action, st.ProductText, st.Quantity, st.Unit)))
+		}
+		attrs = append(attrs,
+			"heard", in.HeardRoman,
+			"spoken", string(in.Spoken),
+			"confidence", in.Confidence,
+			"steps", steps,
+		)
+	}
+	if r.PendingID != 0 {
+		attrs = append(attrs, "pending", r.PendingID, "unsure", r.Unsure)
+	}
+	s.Log.Info("command", attrs...)
 }
 
 // VoiceReply is a reply to a spoken command, with the words heard.
@@ -120,14 +160,16 @@ func (s *Service) RunVoice(ctx context.Context, shopID string, role model.Role, 
 	today := model.Today(now)
 	transcript, in, err := s.Voice.ParseVoice(ctx, a, hints(products), intent.Context{Today: today, Earlier: earlier})
 	if err != nil {
-		return VoiceReply{Transcript: transcript, Reply: s.voiceFailed(err, w)}, nil
+		r := s.voiceFailed(err, w)
+		s.logCommand(shopID, role, sourceVoice, transcript, nil, r)
+		return VoiceReply{Transcript: transcript, Reply: r}, nil
 	}
-	r, err := s.answer(ctx, sh, shopID, role, transcript, in, now)
+	r, err := s.answer(ctx, sh, shopID, role, sourceVoice, transcript, in, now)
 	return VoiceReply{Transcript: transcript, Reply: r}, err
 }
 
 // answer applies the rules to a parsed intent.
-func (s *Service) answer(ctx context.Context, sh store.Shop, shopID string, role model.Role, text string,
+func (s *Service) answer(ctx context.Context, sh store.Shop, shopID string, role model.Role, src source, text string,
 	in intent.Intent, now time.Time) (Reply, error) {
 	w := writer{lang: chooseLang(sh.ReplyLanguage, in.Spoken)}
 	t := &turn{s: s, shopID: shopID, role: role, text: text, now: now, today: model.Today(now), w: w}
@@ -136,6 +178,7 @@ func (s *Service) answer(ctx context.Context, sh store.Shop, shopID string, role
 		return Reply{}, err
 	}
 	r.Heard = in.HeardRoman
+	s.logCommand(shopID, role, src, text, &in, r)
 	return r, nil
 }
 

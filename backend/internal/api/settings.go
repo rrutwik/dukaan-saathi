@@ -204,5 +204,6 @@ func (a *API) undoPending(w http.ResponseWriter, r *http.Request) {
 		a.internal(w, "undo", err)
 		return
 	}
+	a.logDecision(r, decisionUndo, id, reply)
 	writeJSON(w, http.StatusOK, reply)
 }

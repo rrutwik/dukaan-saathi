@@ -15,6 +15,7 @@ import (
 	"hackos/internal/insight"
 	"hackos/internal/intent"
 	"hackos/internal/model"
+	"hackos/internal/reqlog"
 	"hackos/internal/shop"
 	"hackos/internal/store"
 )
@@ -25,7 +26,16 @@ const (
 	// maxCommandRunes bounds one typed or spoken command.
 	maxCommandRunes = 300
 	// roleHeader carries the Owner/Helper switch from the client.
-	roleHeader = "X-Role"
+	roleHeader = reqlog.RoleHeader
+)
+
+// decision is a tap on a confirm card or on Undo, for the log.
+type decision string
+
+const (
+	decisionYes  decision = "yes"
+	decisionNo   decision = "no"
+	decisionUndo decision = "undo"
 )
 
 // API holds the handlers' dependencies.
@@ -63,8 +73,9 @@ func (a *API) Handler() http.Handler {
 	shopMux.HandleFunc("POST /api/products/{id}/count", a.countProduct)
 
 	mux := http.NewServeMux()
+	// /api/health is left out of the request log: Docker checks it every 10 s.
 	mux.HandleFunc("GET /api/health", a.health)
-	mux.Handle("/api/", shop.Middleware(a.store, a.log, shopMux))
+	mux.Handle("/api/", shop.Middleware(a.store, a.log, reqlog.Middleware(a.log, shop.FromContext, shopMux)))
 	return mux
 }
 
@@ -259,6 +270,7 @@ func (a *API) confirmPending(w http.ResponseWriter, r *http.Request) {
 		a.internal(w, "confirm pending", err)
 		return
 	}
+	a.logDecision(r, decisionYes, id, reply)
 	writeJSON(w, http.StatusOK, reply)
 }
 
@@ -272,6 +284,7 @@ func (a *API) cancelPending(w http.ResponseWriter, r *http.Request) {
 		a.internal(w, "cancel pending", err)
 		return
 	}
+	a.logDecision(r, decisionNo, id, reply)
 	writeJSON(w, http.StatusOK, reply)
 }
 
@@ -307,6 +320,19 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	return true
+}
+
+// logDecision records a tap on Yes, No or Undo and what came of it
+// (kind "answer" means it was saved, cancelled or undone as asked).
+func (a *API) logDecision(r *http.Request, choice decision, pendingID int64, reply command.Reply) {
+	a.log.Info("decision",
+		"choice", string(choice),
+		"pending", pendingID,
+		"shop", shop.FromContext(r.Context()),
+		"role", r.Header.Get(roleHeader),
+		"result", reply.Kind,
+		"reply", reply.Display,
+	)
 }
 
 func (a *API) internal(w http.ResponseWriter, what string, err error) {

@@ -13,6 +13,9 @@ const (
 	defaultAddr = ":8080"
 	// defaultDBPath is the SQLite file used when running outside Docker.
 	defaultDBPath = "shop.db"
+	// defaultLogFile is the app's own log, relative to the folder it runs
+	// in; docker-compose.yml points it at the repo's logs/ folder.
+	defaultLogFile = "logs/app.log"
 	// defaultLLMBaseURL is Groq's OpenAI-compatible endpoint.
 	defaultLLMBaseURL = "https://api.groq.com/openai/v1"
 	// defaultLLMModel supports strict JSON-schema output on Groq.
@@ -36,6 +39,7 @@ const (
 type Config struct {
 	Addr    string
 	DBPath  string
+	LogFile string // the log is written here as well as to stdout
 	LLM     LLM
 	Sarvam  Sarvam
 	Whisper Whisper
@@ -71,8 +75,9 @@ type Daily struct {
 func Load() Config {
 	groqKey := os.Getenv("GROQ_API_KEY")
 	return Config{
-		Addr:   env("ADDR", defaultAddr),
-		DBPath: env("DB_PATH", defaultDBPath),
+		Addr:    env("ADDR", defaultAddr),
+		DBPath:  env("DB_PATH", defaultDBPath),
+		LogFile: env("LOG_FILE", defaultLogFile),
 		LLM: LLM{
 			BaseURL: env("LLM_BASE_URL", defaultLLMBaseURL),
 			APIKey:  env("LLM_API_KEY", groqKey),

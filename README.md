@@ -80,6 +80,33 @@ cloudflared tunnel run --url http://localhost:8080 dukaan
 
 Keep the machine awake while it serves (`caffeinate -dims` on macOS).
 
+## Logs
+
+The API writes one JSON line per event to `logs/app.log` in the repo folder (and to stdout), so you can see who used the demo and what they did. The file survives rebuilds. The app runs as a non-root user, so create the folder writable once before `docker compose up`:
+
+```sh
+mkdir -p logs && chmod 777 logs
+```
+
+Without it the app still starts, logs to stdout only, and says so. At start, a log over 50 MB is moved to `logs/app.log.1`.
+
+The events:
+
+| `msg` | When | Fields |
+|---|---|---|
+| `new shop` | A browser opens the app for the first time | `shop`, `ip`, `user_agent`, `referer` |
+| `request` | Every API call (not `/api/health`) | `method`, `path`, `status`, `ms`, `shop`, `role`, `ip`, `forwarded_for`, `user_agent` |
+| `command` | Every typed or spoken command | `shop`, `role`, `source`, `text`, `heard`, `confidence`, `steps`, `reply_kind`, `reply`, `pending` |
+| `decision` | Yes, No or Undo | `choice`, `pending`, `shop`, `role`, `result`, `reply` |
+
+```sh
+tail -f logs/app.log                          # follow everything
+grep '"msg":"new shop"' logs/app.log          # who opened it
+grep '"msg":"command"' logs/app.log           # what was said
+```
+
+`ip` is the first `X-Forwarded-For` entry, which a client can set itself; `forwarded_for` keeps the whole chain. Docker's own copy (`docker compose logs api`) is capped at 5 files of 10 MB and is lost when the container is rebuilt. The logs hold visitors' IP addresses and what they said, so keep them private.
+
 ## Environment variables
 
 Every variable is optional. See [`.env.example`](.env.example).
@@ -100,6 +127,7 @@ Every variable is optional. See [`.env.example`](.env.example).
 | `WEB_ADDR` | `8080` | Host port Compose publishes the app on, e.g. `127.0.0.1:8090` behind a host nginx. |
 | `ADDR` | `:8080` | API listen address (set by Compose). |
 | `DB_PATH` | `shop.db` | SQLite file (set by Compose to `/data/shop.db`). |
+| `LOG_FILE` | `logs/app.log` | The app's own log, besides stdout (set by Compose to the repo's `logs/app.log`). |
 
 ## Develop without Docker
 

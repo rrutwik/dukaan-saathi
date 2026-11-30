@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"hackos/internal/reqlog"
 	"hackos/internal/store"
 )
 
@@ -61,6 +62,14 @@ func Middleware(st *store.Store, log *slog.Logger, next http.Handler) http.Handl
 				http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 				return
 			}
+			// A new shop means a new visitor (or a cleared cookie): the
+			// clearest sign that someone opened the demo.
+			log.Info("new shop",
+				"shop", id,
+				"ip", reqlog.ClientIP(r),
+				"user_agent", r.UserAgent(),
+				"referer", r.Referer(),
+			)
 			http.SetCookie(w, &http.Cookie{
 				Name:     cookieName,
 				Value:    id,

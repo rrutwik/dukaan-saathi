@@ -134,6 +134,8 @@ Actions are pinned to exact version tags (for example `actions/checkout@v7.0.1`)
 
 ## Architecture
 
+**Logs.** `internal/reqlog` logs one `request` line per API call inside the shop middleware (shop, role, IP from `X-Forwarded-For`, user agent, status, time; `/api/health` is skipped). `shop.Middleware` logs `new shop` with the IP, `command.Service.logCommand` logs every command (text, heard, steps, confidence, reply), and `api.logDecision` logs Yes, No and Undo. The log goes to stdout and to `LOG_FILE` (`cmd/server/logfile.go`): Compose mounts the repo's `logs/` at `/logs`, so the file survives rebuilds; the folder must be writable by the container's non-root user (`chmod 777 logs`), else the app logs to stdout only and warns. Compose caps Docker's own copy at 5 × 10 MB. The README's "Logs" section has the field list.
+
 **Containers.** `docker-compose.yml` runs `api` (Go, port 8080, SQLite on the `shopdata` volume at `/data/shop.db`) and `web` (nginx). nginx serves `frontend/dist`, proxies `/api/` to `api:8080`, and passes `X-Forwarded-Proto` through so cookies are `Secure` behind the Cloudflare tunnel. `.env` is optional (`required: false`).
 
 **Command flow** (`POST /api/command`):
